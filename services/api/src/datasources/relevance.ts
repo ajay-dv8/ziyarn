@@ -1,4 +1,4 @@
-import type { DataSourceType } from "@repo/api/datasources/schemas";
+import type { AnyConnection } from "@repo/api/datasources/drivers/types";
 
 /**
  * Table-name patterns that usually hold data useful for customer-facing
@@ -41,28 +41,27 @@ export function isRelevantTable(tableName: string): boolean {
 }
 
 export function connectionSummary(
-  type: DataSourceType,
-  parts: Record<string, string | number | undefined>,
+  connection: AnyConnection,
 ): { host: string | null; databaseName: string | null } {
-  switch (type) {
+  switch (connection.type) {
     case "postgres":
     case "mysql":
       return {
-        host: `${parts.host}:${String(parts.port ?? "")}`,
-        databaseName: String(parts.database ?? "") || null,
+        host: `${connection.host}:${connection.port}`,
+        databaseName: connection.database,
       };
     case "mongodb": {
       let host: string | null = null;
       try {
         host =
-          new URL(String(parts.uri ?? "").replace("mongodb+srv://", "https://"))
-            .host ?? null;
+          new URL(connection.uri.replace("mongodb+srv://", "https://")).host ??
+          null;
       } catch {
         host = null;
       }
-      return { host, databaseName: (parts.database as string) || null };
+      return { host, databaseName: connection.database ?? null };
     }
     case "convex":
-      return { host: String(parts.url ?? "") || null, databaseName: null };
+      return { host: connection.url || null, databaseName: null };
   }
 }

@@ -2,12 +2,31 @@ import { z } from "zod";
 
 export const dataSourceTypeSchema = z.enum([
   "postgres",
+  "neon",
+  "supabase",
   "mysql",
   "mongodb",
   "convex",
 ]);
 
 export const SAMPLE_ROW_LIMIT = 10;
+
+const postgresConnectionUrlSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(2048)
+  .refine(
+    (value) => /^postgres(ql)?:\/\//i.test(value),
+    "Use a postgres:// or postgresql:// connection string",
+  );
+
+const postgresUrlSourceFields = {
+  domainId: z.uuid(),
+  agentId: z.uuid(),
+  label: z.string().trim().min(1).max(100),
+  url: postgresConnectionUrlSchema,
+};
 
 export const connectDataSourceSchema = z.discriminatedUnion("type", [
   z.object({
@@ -20,6 +39,14 @@ export const connectDataSourceSchema = z.discriminatedUnion("type", [
     database: z.string().trim().min(1).max(100),
     username: z.string().trim().min(1).max(128),
     password: z.string().min(1).max(512),
+  }),
+  z.object({
+    type: z.literal("neon"),
+    ...postgresUrlSourceFields,
+  }),
+  z.object({
+    type: z.literal("supabase"),
+    ...postgresUrlSourceFields,
   }),
   z.object({
     type: z.literal("mysql"),

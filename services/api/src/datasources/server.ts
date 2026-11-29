@@ -24,6 +24,7 @@ import {
   roleCanEditDomainData,
 } from "@repo/api/workspaces/access";
 
+import { parsePostgresConnectionUrl } from "@repo/api/datasources/connection-url";
 import { decryptJson, encryptJson } from "@repo/api/datasources/crypto";
 import { createDriver } from "@repo/api/datasources/drivers";
 import type { AnyConnection } from "@repo/api/datasources/drivers/types";
@@ -198,6 +199,9 @@ function toConnection(input: ConnectDataSourceInput): AnyConnection {
         username: input.username,
         password: input.password,
       };
+    case "neon":
+    case "supabase":
+      return parsePostgresConnectionUrl(input.url);
     case "mysql":
       return {
         type: "mysql",
@@ -381,31 +385,45 @@ export function createDataSourcesService(deps: {
         }
       }
 
-      const driver = await createDriver(toConnection(input));
+      let connection: AnyConnection;
+      try {
+        connection = toConnection(input);
+      } catch (error) {
+        throw new DataSourceServiceError(
+          400,
+          "INVALID_CONNECTION_URL",
+          error instanceof Error
+            ? error.message
+            : "Invalid database connection string",
+        );
+      }
+
+      const driver = await createDriver(connection);
       try {
         try {
           await driver.testConnection();
         } catch (error) {
+          const message =
+            error instanceof Error
+              ? error.message
+              : "Could not connect to the database";
+          const supabaseHint =
+            input.type === "supabase" &&
+            /ENETUNREACH|EHOSTUNREACH/i.test(message)
+              ? " Supabase direct connections are IPv6-only — use the pooler connection string from Project Settings → Database (port 6543)."
+              : "";
           throw new DataSourceServiceError(
             400,
             "CONNECTION_FAILED",
-            error instanceof Error
-              ? `Could not connect: ${error.message}`
-              : "Could not connect to the database",
+            `Could not connect: ${message}${supabaseHint}`,
           );
         }
 
         const tables = await driver.listTables();
 
-        const summary = connectionSummary(input.type, {
-          host: "host" in input ? input.host : undefined,
-          port: "port" in input ? input.port : undefined,
-          database: "database" in input ? input.database : undefined,
-          uri: "uri" in input ? input.uri : undefined,
-          url: "url" in input ? input.url : undefined,
-        });
+        const summary = connectionSummary(connection);
 
-        const credentialsEncrypted = encryptJson(toConnection(input));
+        const credentialsEncrypted = encryptJson(connection);
         const [source] = await db
           .insert(dataSources)
           .values({
