@@ -18,12 +18,18 @@ Ziyarn can connect to your existing databases to sync products, orders, and othe
 | Firebase | 🔜 Coming soon | Firestore |
 | Turso | 🔜 Coming soon | LibSQL |
 
+Neon and Supabase have dedicated options that accept the provider's connection
+string directly.
+
 ## Connecting a Database
 
-### Step 1: Go to Integrations
+### Step 1: Go to Databases
 
 1. Open **Domains → Select domain → Databases**
-2. Click **Add Database Connection**
+2. Click **Add database connection**
+
+You can connect more than one database to the same agent; use **Add database
+connection** again after the first one is connected.
 
 ### Step 2: Configure Connection
 
@@ -41,6 +47,26 @@ Select your database type and enter connection details:
   "ssl": true
 }
 ```
+
+#### Neon
+
+Neon hands you a connection string instead of separate fields:
+
+1. In Neon, open your project → **Connection Details**.
+2. Copy the **connection string** (pooled or direct).
+3. In Ziyarn, choose **Neon**, paste the string, and click **Test & connect**.
+
+Neon requires SSL; Ziyarn enables it automatically. Both pooled (`-pooler`)
+and direct hosts work.
+
+#### Supabase
+
+1. In Supabase, open **Project Settings → Database → Connection string**.
+2. Copy the **Transaction pooler** URI (port `6543`).
+3. In Ziyarn, choose **Supabase**, paste the string, and click **Test & connect**.
+
+Supabase direct connections are IPv6-only on most projects. Use the pooler URI
+unless your project has the IPv4 add-on.
 
 #### MySQL
 
@@ -77,7 +103,7 @@ After connecting, Ziyarn discovers your tables. For each table:
 
 ### Step 4: Test Connection
 
-Click **Test Connection** to verify:
+Click **Test & connect** to verify:
 - Database is reachable
 - Tables are accessible
 - Field mappings are correct
@@ -85,7 +111,8 @@ Click **Test Connection** to verify:
 ## Table Configuration
 
 You choose which tables to sync. Ziyarn then works out the columns itself —
-there is no mapping screen to fill in.
+there is no mapping screen to fill in. Only tables in the `public` schema are
+discovered.
 
 ### Products Table
 
@@ -162,7 +189,8 @@ The agent queries your database in real-time:
 
 Always use SSL connections in production:
 
-- **Neon**: `ssl: true` (required)
+- **Neon**: SSL required (enabled automatically)
+- **Supabase**: SSL required (enabled automatically)
 - **PlanetScale**: `ssl: true` (required)
 - **MongoDB Atlas**: `ssl: true` (default)
 
