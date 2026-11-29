@@ -263,7 +263,7 @@ export const dataSources = pgTable(
       .notNull()
       .references(() => agents.id, { onDelete: "cascade" }),
     type: text("type", {
-      enum: ["postgres", "mysql", "mongodb", "convex"],
+      enum: ["postgres", "neon", "supabase", "mysql", "mongodb", "convex"],
     }).notNull(),
     label: text("label").notNull(),
     host: text("host"),
