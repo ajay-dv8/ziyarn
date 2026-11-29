@@ -18,7 +18,13 @@ import {
 
 import { API_ROUTES } from "@/constants/routes";
 
-type SourceType = "postgres" | "mysql" | "mongodb" | "convex";
+type SourceType =
+  | "postgres"
+  | "neon"
+  | "supabase"
+  | "mysql"
+  | "mongodb"
+  | "convex";
 
 type SourceTable = {
   tableName: string;
@@ -42,9 +48,24 @@ type DataSource = {
 
 const TYPE_LABELS: Record<SourceType, string> = {
   postgres: "PostgreSQL",
+  neon: "Neon",
+  supabase: "Supabase",
   mysql: "MySQL",
   mongodb: "MongoDB",
   convex: "Convex",
+};
+
+const EMPTY_FORM = {
+  label: "",
+  host: "",
+  port: "5432",
+  database: "",
+  username: "",
+  password: "",
+  uri: "mongodb://localhost:27017",
+  url: "",
+  deployKey: "",
+  connectionUrl: "",
 };
 
 export function DatabaseIntegrationCard({
@@ -57,17 +78,8 @@ export function DatabaseIntegrationCard({
   const [sources, setSources] = useState<DataSource[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [type, setType] = useState<SourceType>("postgres");
-  const [form, setForm] = useState({
-    label: "",
-    host: "",
-    port: "5432",
-    database: "",
-    username: "",
-    password: "",
-    uri: "mongodb://localhost:27017",
-    url: "",
-    deployKey: "",
-  });
+  const [form, setForm] = useState(EMPTY_FORM);
+  const [showForm, setShowForm] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [syncingId, setSyncingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -111,12 +123,16 @@ export function DatabaseIntegrationCard({
       const nextSavedProducts: Record<string, Set<string>> = {};
       for (const source of next) {
         const included = new Set(
-          source.tables.filter((table) => table.included).map((table) => table.tableName),
+          source.tables
+            .filter((table) => table.included)
+            .map((table) => table.tableName),
         );
         nextSelections[source.id] = new Set(included);
         nextSaved[source.id] = included;
         const products = new Set(
-          source.tables.filter((table) => table.includeProducts).map((table) => table.tableName),
+          source.tables
+            .filter((table) => table.includeProducts)
+            .map((table) => table.tableName),
         );
         nextProducts[source.id] = new Set(products);
         nextSavedProducts[source.id] = products;
@@ -155,7 +171,8 @@ export function DatabaseIntegrationCard({
     const current = selections[source.id] ?? new Set<string>();
     const saved = savedSelections[source.id] ?? new Set<string>();
     const currentProducts = productSelections[source.id] ?? new Set<string>();
-    const savedProducts = savedProductSelections[source.id] ?? new Set<string>();
+    const savedProducts =
+      savedProductSelections[source.id] ?? new Set<string>();
     const setsDiffer = (a: Set<string>, b: Set<string>) => {
       if (a.size !== b.size) return true;
       for (const name of a) if (!b.has(name)) return true;
@@ -195,14 +212,22 @@ export function DatabaseIntegrationCard({
               uri: form.uri,
               database: form.database || undefined,
             }
-          : {
-              type,
-              domainId,
-              agentId,
-              label: form.label || "Convex",
-              url: form.url,
-              deployKey: form.deployKey,
-            };
+          : type === "neon" || type === "supabase"
+            ? {
+                type,
+                domainId,
+                agentId,
+                label: form.label || TYPE_LABELS[type],
+                url: form.connectionUrl,
+              }
+            : {
+                type,
+                domainId,
+                agentId,
+                label: form.label || "Convex",
+                url: form.url,
+                deployKey: form.deployKey,
+              };
 
     try {
       const res = await fetch(API_ROUTES.integrations.databases, {
@@ -217,6 +242,8 @@ export function DatabaseIntegrationCard({
         setError(body?.error?.message ?? "Could not connect.");
         return;
       }
+      setShowForm(false);
+      setForm({ ...EMPTY_FORM });
       await load();
     } catch {
       setError("Network error. Please try again.");
@@ -296,7 +323,10 @@ export function DatabaseIntegrationCard({
           skippedTables.length === 0
             ? `Synced just now — ${created} table(s) added to your agent's knowledge base.`
             : `Synced ${created} table(s), skipped ${skippedTables.length}: ${skippedTables
-                .map((skippedTable) => `${skippedTable.tableName} (${skippedTable.error})`)
+                .map(
+                  (skippedTable) =>
+                    `${skippedTable.tableName} (${skippedTable.error})`,
+                )
                 .join(", ")}`,
       });
       await load();
@@ -340,7 +370,9 @@ export function DatabaseIntegrationCard({
 
       {!loaded ? (
         <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
-      ) : sources.length === 0 ? (
+      ) : null}
+
+      {loaded && (sources.length === 0 || showForm) ? (
         <div className="space-y-3">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="space-y-1.5">
@@ -465,9 +497,8 @@ export function DatabaseIntegrationCard({
                   onChange={(e) => update("url", e.target.value)}
                 />
                 <p className="text-xs text-muted-foreground">
-                  Ends in{" "}
-                  <span className="font-mono">.convex.cloud</span> — from the
-                  Convex dashboard Settings page or{" "}
+                  Ends in <span className="font-mono">.convex.cloud</span> —
+                  from the Convex dashboard Settings page or{" "}
                   <span className="font-mono">npx convex env</span>. Not the
                   site URL (that one ends in .convex.site).
                 </p>
@@ -488,22 +519,72 @@ export function DatabaseIntegrationCard({
             </div>
           )}
 
-          <Button onClick={connect} disabled={connecting}>
-            {connecting ? (
-              <>
-                <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
-                Connecting…
-              </>
-            ) : (
-              "Test & connect"
-            )}
-          </Button>
+          {(type === "neon" || type === "supabase") && (
+            <div className="space-y-1.5">
+              <Label htmlFor="db-connection-url">Connection string</Label>
+              <PasswordInput
+                id="db-connection-url"
+                autoComplete="off"
+                placeholder="postgresql://user:password@host:5432/database"
+                value={form.connectionUrl}
+                onChange={(e) => update("connectionUrl", e.target.value)}
+              />
+              <p className="text-xs text-muted-foreground">
+                {type === "neon"
+                  ? "Copy the connection string from your Neon project's Connection Details page."
+                  : "Copy the pooler connection string from Project Settings → Database. Direct connections are IPv6-only; use the pooler URI on port 6543 unless your project has IPv4."}
+              </p>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              onClick={connect}
+              disabled={
+                connecting ||
+                ((type === "neon" || type === "supabase") &&
+                  !form.connectionUrl.trim())
+              }
+            >
+              {connecting ? (
+                <>
+                  <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+                  Connecting…
+                </>
+              ) : (
+                "Test & connect"
+              )}
+            </Button>
+            {sources.length > 0 ? (
+              <Button
+                variant="ghost"
+                onClick={() => {
+                  setShowForm(false);
+                  setError(null);
+                }}
+              >
+                Cancel
+              </Button>
+            ) : null}
+          </div>
         </div>
-      ) : (
+      ) : null}
+
+      {loaded && sources.length > 0 ? (
         <div className="space-y-4">
+          {!showForm ? (
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setShowForm(true)}
+            >
+              Add database connection
+            </Button>
+          ) : null}
           {sources.map((source) => {
             const selected = selections[source.id] ?? new Set<string>();
-            const selectedProducts = productSelections[source.id] ?? new Set<string>();
+            const selectedProducts =
+              productSelections[source.id] ?? new Set<string>();
             return (
               <div key={source.id} className="rounded-lg border p-4 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -609,8 +690,9 @@ export function DatabaseIntegrationCard({
                           (table) =>
                             !table.productEligible &&
                             (selectedProducts.has(table.tableName) ||
-                              (savedProductSelections[source.id] ??
-                                new Set()).has(table.tableName)),
+                              (
+                                savedProductSelections[source.id] ?? new Set()
+                              ).has(table.tableName)),
                         ) ? (
                           <p className="px-2 pt-1 text-xs text-muted-foreground">
                             Greyed tables have no detectable name + price
@@ -623,9 +705,9 @@ export function DatabaseIntegrationCard({
                           ).has(table.tableName);
                           return (
                             nowOff &&
-                            (savedProductSelections[source.id] ?? new Set()).has(
-                              table.tableName,
-                            )
+                            (
+                              savedProductSelections[source.id] ?? new Set()
+                            ).has(table.tableName)
                           );
                         }) ? (
                           <p className="px-2 pt-1 text-xs text-amber-600 dark:text-amber-400">
@@ -681,9 +763,7 @@ export function DatabaseIntegrationCard({
                   <p
                     role="status"
                     className={`text-sm ${
-                      syncNotice.partial
-                        ? "text-amber-600"
-                        : "text-emerald-600"
+                      syncNotice.partial ? "text-amber-600" : "text-emerald-600"
                     }`}
                   >
                     {syncNotice.message}
@@ -693,7 +773,7 @@ export function DatabaseIntegrationCard({
             );
           })}
         </div>
-      )}
+      ) : null}
 
       {error ? (
         <p className="text-sm text-red-600" role="alert">
