@@ -301,11 +301,15 @@ export function ConversationalOnboarding({
     let createdDomainId: string | null = null;
     let lastError: string | null = null;
     for (let attempt = 0; attempt < 5 && !createdDomainId; attempt += 1) {
-      const result = await createDomainAction({
-        name: domainName,
-        slug: slugAttempt(attempt),
-        logoUrl: pendingLogoRef.current,
-      });
+      const result = await createDomainAction(
+        {
+          name: domainName,
+          slug: slugAttempt(attempt),
+          logoUrl: pendingLogoRef.current,
+        },
+        // The wizard creates its own named agent right after this.
+        { createDefaultAgent: false },
+      );
       if (result.ok && result.domainId) {
         createdDomainId = result.domainId;
       } else {

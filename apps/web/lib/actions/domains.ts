@@ -44,6 +44,7 @@ function errorResult(error: unknown): Extract<ActionResult, { ok: false }> {
 
 export async function createDomainAction(
   input: CreateDomainInput,
+  options?: { createDefaultAgent?: boolean },
 ): Promise<ActionResult> {
   const parsed = createDomainSchema.safeParse(input);
   if (!parsed.success) {
@@ -55,7 +56,11 @@ export async function createDomainAction(
   }
 
   try {
-    const domain = await domainsService.createDomain(parsed.data, await headers());
+    const domain = await domainsService.createDomain(
+      parsed.data,
+      await headers(),
+      options,
+    );
     if (!domain) {
       return { ok: false, error: "Could not create the domain" };
     }
