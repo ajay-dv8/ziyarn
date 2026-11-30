@@ -3,6 +3,7 @@ import { and, eq } from "drizzle-orm";
 import type { Database } from "@repo/database";
 import { agents, domainAgentDefaults } from "@repo/database/schema";
 
+import { DEFAULT_AGENT_TOOLS } from "@repo/api/agents/defaults";
 import type { SessionWithUser } from "@repo/api/domains/server";
 import {
   findDomainAccess,
@@ -45,15 +46,6 @@ const forbiddenMutation = () =>
 
 const domainNotFound = () =>
   new AgentServiceError(404, "DOMAIN_NOT_FOUND", "Domain not found");
-
-const DEFAULT_AGENT_TOOLS = [
-  "capture_email",
-  "book_appointment",
-  "create_payment",
-  "sell_product",
-  "escalate",
-  "answer_knowledge",
-] as const;
 
 const agentNotFound = () =>
   new AgentServiceError(404, "AGENT_NOT_FOUND", "Agent not found");

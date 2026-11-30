@@ -9,6 +9,7 @@ import {
   workspaceMembers,
 } from "@repo/database/schema/workspaces";
 
+import { createDefaultAgent } from "@repo/api/agents/defaults";
 import {
   PlanLimitError,
   assertCanCreateDomain,
@@ -186,7 +187,11 @@ export function createDomainsService(deps: {
     },
 
     /** Creates a domain in the active workspace, created by the session user. */
-    createDomain: async (input: CreateDomainInput, headers: Headers) => {
+    createDomain: async (
+      input: CreateDomainInput,
+      headers: Headers,
+      options?: { createDefaultAgent?: boolean },
+    ) => {
       const session = await getSession(headers);
       if (!session) throw unauthorized();
 
@@ -256,6 +261,7 @@ export function createDomainsService(deps: {
         .from(domains)
         .where(eq(domains.workspaceId, workspaceId));
       assertCanCreateDomain(getPlanLimits(plan), domainCountRow?.count ?? 0);
+      const isFirstDomain = (domainCountRow?.count ?? 0) === 0;
 
       // A plan that does not include the requested widget gets the first one
       // it does include, rather than refusing to create the domain.
@@ -278,6 +284,35 @@ export function createDomainsService(deps: {
           plan,
         })
         .returning();
+
+      if (!created) {
+        throw new DomainServiceError(
+          500,
+          "CREATE_FAILED",
+          "Failed to create domain",
+        );
+      }
+
+      // A workspace's first domain should not land on an empty Agents page.
+      // The onboarding flow creates its own named agent and opts out.
+      if (isFirstDomain && options?.createDefaultAgent !== false) {
+        try {
+          await createDefaultAgent(db, created.id);
+        } catch (error) {
+          // neon-http has no interactive transactions, so compensate instead
+          // of leaving a first domain that can never auto-create its agent.
+          await db
+            .delete(domains)
+            .where(eq(domains.id, created.id))
+            .catch(() => undefined);
+          console.error("Failed to create the default agent:", error);
+          throw new DomainServiceError(
+            500,
+            "CREATE_FAILED",
+            "Failed to create the default agent",
+          );
+        }
+      }
 
       return created;
     },
