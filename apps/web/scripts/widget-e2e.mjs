@@ -47,6 +47,9 @@ function check(name, ok, detail = "") {
 /** One owner reply per conversation, not per page: an earlier tab's reconnect
  *  loop must not consume the reply the current run is waiting for. */
 const deliveredOwnerReplies = new Set();
+const historyAt = new Date(Date.now() - 120_000).toISOString();
+const historyAgentAt = new Date(Date.now() - 110_000).toISOString();
+const turnAt = new Date(Date.now() - 60_000).toISOString();
 
 function sse(res, events) {
   res.writeHead(200, {
@@ -116,20 +119,27 @@ const server = createServer(async (req, res) => {
   if (url.searchParams.get("stream") === "1" && conversationId) {
     if (!deliveredOwnerReplies.has(conversationId)) {
       deliveredOwnerReplies.add(conversationId);
+      const ownerReplyAt = new Date().toISOString();
       sse(res, [
         {
           type: "message",
           message: {
+            id: "owner-e2e",
             sender: "owner",
             content: "OWNER_REPLY_FROM_SERVER",
-            createdAt: new Date().toISOString(),
+            createdAt: ownerReplyAt,
           },
         },
-        { type: "done", serverTime: new Date().toISOString() },
+        { type: "done", cursor: ownerReplyAt },
       ]);
       return;
     }
-    sse(res, [{ type: "done", serverTime: new Date().toISOString() }]);
+    sse(res, [
+      {
+        type: "done",
+        cursor: url.searchParams.get("since") ?? new Date().toISOString(),
+      },
+    ]);
     return;
   }
 
@@ -171,7 +181,7 @@ const server = createServer(async (req, res) => {
         delta:
           "\n\nCall +233 20 123 4567 or email hello@example.com. Order 1234567890 on 2026-11-13.",
       },
-      { type: "done", conversationId, serverTime: new Date().toISOString() },
+      { type: "done", conversationId, cursor: turnAt },
     ]);
     return;
   }
@@ -183,11 +193,18 @@ const server = createServer(async (req, res) => {
       JSON.stringify({
         conversation: { id: conversationId, status: "escalated" },
         messages: [
-          { role: "user", content: "HISTORY_USER_MESSAGE" },
           {
+            id: "history-user",
+            role: "user",
+            content: "HISTORY_USER_MESSAGE",
+            createdAt: historyAt,
+          },
+          {
+            id: "history-agent",
             role: "assistant",
             content:
               "HISTORY_AGENT_MESSAGE\n\nWe are at [[location: loc_e2e|12 Oxford Street, Osu, Accra]].",
+            createdAt: historyAgentAt,
           },
         ],
       }),

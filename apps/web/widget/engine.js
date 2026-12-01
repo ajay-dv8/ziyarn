@@ -5,6 +5,7 @@
       this._open = false;            // whether the chat panel is visible
       this._streaming = false;       // true while an AI response is being streamed in
       this._thinking = null;          // active variant thinking controller, or null
+      this._seenOwnerMessages = new Set(); // owner replies already rendered
       this._apiBase = null;          // API base URL (e.g. "https://ziyarn.vercel.app")
       this._conversationId = null;   // current conversation ID (persisted in localStorage)
       this._visitorId = null;        // unique visitor ID (persisted in localStorage)
@@ -515,18 +516,14 @@
               //   "owner"   = human support agent
               //   role user = the visitor
               //   role assistant = the AI agent
-              if (message.sender === "owner")
+              if (message.sender === "owner") {
+                self._seenOwnerMessages.add(self._ownerMessageKey(message));
                 self._appendMessage("owner", message.content || "");
-              else if (message.role === "user")
+              } else if (message.role === "user")
                 self._appendMessage("user", message.content || "");
               else if (message.role === "assistant")
                 self._appendMessage("agent", message.content || "");
             });
-            // A conversation that was escalated keeps getting human replies,
-            // so start listening before the visitor says anything.
-            if (data.conversation && data.conversation.status === "escalated") {
-              self._listenForOwner();
-            }
             return true;
           }
           return false;
@@ -536,7 +533,19 @@
           return false;
         });
 
+      // Queue the listener before history resolves. The session starts it as
+      // soon as it has both the conversation id and the newest timestamp.
+      this._listenForOwner();
       void restored;
+    }
+
+    _ownerMessageKey(message) {
+      if (message && message.id) return "id:" + message.id;
+      return (
+        (message && message.createdAt ? message.createdAt : "") +
+        ":" +
+        (message && message.content ? message.content : "")
+      );
     }
 
     // -------------------------------------------------------------------------
@@ -548,6 +557,9 @@
       this._session.listenForOwnerReplies({
         onMessage: function (message) {
           if (message.sender !== "owner" || !message.content) return;
+          var key = self._ownerMessageKey(message);
+          if (self._seenOwnerMessages.has(key)) return;
+          self._seenOwnerMessages.add(key);
           self._appendMessage("owner", message.content);
         },
       });

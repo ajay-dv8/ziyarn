@@ -59,10 +59,10 @@
   var SCRIPT_SRC = document.currentScript && document.currentScript.src;
 
 /* core — @repo/widget-core, bundled (transport, stream, session, store) */
-"use strict";var ZiyarnCore=(()=>{var D=Object.defineProperty;var P=Object.getOwnPropertyDescriptor;var C=Object.getOwnPropertyNames;var H=Object.prototype.hasOwnProperty;var N=(i,o)=>{for(var a in o)D(i,a,{get:o[a],enumerable:!0})},B=(i,o,a,d)=>{if(o&&typeof o=="object"||typeof o=="function")for(let n of C(o))!H.call(i,n)&&n!==a&&D(i,n,{get:()=>o[n],enumerable:!(d=P(o,n))||d.enumerable});return i};var $=i=>B(D({},"__esModule",{value:!0}),i);var M={};N(M,{StaleConversationError:()=>T,createSession:()=>_,createStore:()=>w,createTransport:()=>I,newVisitorId:()=>E});var b="/api/chat";function w(i){let o=a=>`zy:${a}:${i}`;return{load(a){try{return localStorage.getItem(o(a))}catch{return null}},save(a,d){try{localStorage.setItem(o(a),d)}catch{}}}}function E(){return typeof crypto<"u"&&typeof crypto.randomUUID=="function"?crypto.randomUUID():`v-${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`}function I({apiBase:i,secret:o}){let a=r=>`${i}${r}`,d=()=>({"x-embed-secret":o});async function n(r,g={}){let c=await fetch(a(r),{...g,headers:{...d(),...g.headers}});if(!c.ok){let m=(await c.json().catch(()=>({})))?.error?.message??`Request failed (${c.status})`;throw new Error(m)}return await c.json()}let y=async r=>{if(!r.ok||!r.body){let c=(await r.json().catch(()=>({})))?.error,S=new Error(c?.message??`Request failed (${r.status})`);throw c?.code==="NOT_FOUND"&&(S.name="StaleConversation"),S}return r.body};function A(r,g,c){return fetch(a(r),{method:"POST",headers:{...d(),"content-type":"application/json"},body:JSON.stringify(g),signal:c}).then(y)}function u(r){return fetch(a(r),{method:"GET",headers:d()}).then(y)}async function f(r,g){let c=r.getReader(),S=new TextDecoder,m="",h=()=>c.read().then(({done:v,value:R})=>{if(v)return;m+=S.decode(R,{stream:!0});let e=m.split(`
+"use strict";var ZiyarnCore=(()=>{var P=Object.defineProperty;var N=Object.getOwnPropertyDescriptor;var B=Object.getOwnPropertyNames;var x=Object.prototype.hasOwnProperty;var U=(l,s)=>{for(var a in s)P(l,a,{get:s[a],enumerable:!0})},M=(l,s,a,g)=>{if(s&&typeof s=="object"||typeof s=="function")for(let n of B(s))!x.call(l,n)&&n!==a&&P(l,n,{get:()=>s[n],enumerable:!(g=N(s,n))||g.enumerable});return l};var G=l=>M(P({},"__esModule",{value:!0}),l);var K={};U(K,{StaleConversationError:()=>h,createSession:()=>$,createStore:()=>O,createTransport:()=>v,newVisitorId:()=>D});var T="/api/chat";function O(l){let s=a=>`zy:${a}:${l}`;return{load(a){try{return localStorage.getItem(s(a))}catch{return null}},save(a,g){try{localStorage.setItem(s(a),g)}catch{}}}}function D(){return typeof crypto<"u"&&typeof crypto.randomUUID=="function"?crypto.randomUUID():`v-${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`}function v({apiBase:l,secret:s}){let a=o=>`${l}${o}`,g=()=>({"x-embed-secret":s});async function n(o,d={}){let p=await fetch(a(o),{...d,headers:{...g(),...d.headers}});if(!p.ok){let u=(await p.json().catch(()=>({})))?.error?.message??`Request failed (${p.status})`;throw new Error(u)}return await p.json()}let f=async o=>{if(!o.ok||!o.body){let p=(await o.json().catch(()=>({})))?.error,S=new Error(p?.message??`Request failed (${o.status})`);throw p?.code==="NOT_FOUND"&&(S.name="StaleConversation"),S}return o.body};function A(o,d,p){return fetch(a(o),{method:"POST",headers:{...g(),"content-type":"application/json"},body:JSON.stringify(d),signal:p}).then(f)}function y(o){return fetch(a(o),{method:"GET",headers:g()}).then(f)}async function m(o,d){let p=o.getReader(),S=new TextDecoder,u="",I=()=>p.read().then(({done:w,value:R})=>{if(w)return;u+=S.decode(R,{stream:!0});let b=u.split(`
 
-`);m=e.pop()??"";for(let t of e){let p=t.split(`
-`)[0]??"";if(p.startsWith("data:"))try{g(JSON.parse(p.slice(5).trim()))}catch{}}return h()});return h()}return{json:n,stream:A,streamGet:u,readEvents:f}}var T=class extends Error{},x=9e4,k=2500,U=200;function _(i){let o=I({apiBase:i.apiBase,secret:i.secret}),a=w(i.slug),d=a.load("visitor")??E();a.save("visitor",d);let n=a.load("conversation"),y=null,A=!1,u=null,f=!1,r=null,g=null,c=e=>{if(!e)return;let t=Date.parse(e);Number.isNaN(t)||(y=new Date(t))},S=e=>{for(let t=e.length-1;t>=0;t-=1){let p=e[t]?.createdAt;if(p){c(p);return}}};function m(e){r&&clearTimeout(r),r=setTimeout(()=>{r=null,g&&h(g)},e)}function h(e){if(f||!n||!y)return;f=!0,g=e;let t=`${b}?conversationId=${encodeURIComponent(n)}&since=${encodeURIComponent(y.toISOString())}&stream=1`;o.streamGet(t).then(p=>o.readEvents(p,l=>{if(l.type==="message"&&l.message){e.onMessage(l.message),c(l.message.createdAt);return}f=!1,l.type==="done"&&c(l.serverTime),m(l.type==="error"?k:U)})).catch(()=>{f=!1,m(k)})}async function v(e,t){try{return await o.stream(b,{message:e,visitorId:d,conversationId:n??void 0},t)}catch(p){throw p instanceof Error&&p.name==="StaleConversation"?new T(p.message):p}}async function R(e,t,p){let l=await v(e,u.signal);await o.readEvents(l,s=>{if(p(),t.onTick?.(),s.type==="text"){t.onDelta(s.delta);return}if(s.type==="tool"){t.onTool(s.name,s.args);return}if(s.type==="escalate"){t.onEscalate();return}if(s.type==="error"){t.onError(s.message??"Something went wrong",s.code);return}s.conversationId&&(n=s.conversationId,a.save("conversation",s.conversationId)),c(s.serverTime??new Date().toISOString()),t.onDone(s.conversationId??n,s.escalated)})}return{get visitorId(){return d},get conversationId(){return n},get streaming(){return A},async loadConfig(){return o.json(b)},async loadHistory(){if(!n)return null;let e=await o.json(`${b}?conversationId=${encodeURIComponent(n)}`);return S(e.messages??[]),e},listenForOwnerReplies(e){h(e)},stopListening(){f=!1,g=null,r&&(clearTimeout(r),r=null)},async send(e,t){if(A)return;A=!0,u=new AbortController;let p=t.inactivityTimeoutMs??x,l=null,s=()=>{l&&clearTimeout(l),l=setTimeout(()=>{u?.abort(),t.onError("Response timed out. Please try again.")},p)};s();try{await R(e,t,s)}catch(O){O instanceof T?(n=null,y=null,a.save("conversation",""),s(),await R(e,t,s)):u?.signal.aborted||t.onError(O instanceof Error?O.message:"Something went wrong")}finally{l&&clearTimeout(l),A=!1,u=null}},stop(){u?.abort()}}}return $(M);})();
+`);u=b.pop()??"";for(let k of b){let E=k.split(`
+`)[0]??"";if(E.startsWith("data:"))try{d(JSON.parse(E.slice(5).trim()))}catch{}}return I()});return I()}return{json:n,stream:A,streamGet:y,readEvents:m}}var h=class extends Error{},L=9e4,C=2500,H=500;function $(l){let s=v({apiBase:l.apiBase,secret:l.secret}),a=O(l.slug),g=a.load("visitor")??D();a.save("visitor",g);let n=a.load("conversation"),f=null,A=!1,y=null,m=!1,o=null,d=null,p=new Set,S=e=>e.id?`id:${e.id}`:`${e.createdAt??""}:${e.content??""}`,u=(e,t=!0)=>{if(!e)return;let i=Date.parse(e);Number.isNaN(i)||((!f||i>f.getTime())&&(f=new Date(i)),t&&R())},I=e=>{for(let t=e.length-1;t>=0;t-=1){let i=e[t]?.createdAt;if(i){u(i);return}}};function w(e){o&&clearTimeout(o),o=setTimeout(()=>{o=null,d&&b(d)},e)}function R(){d&&!m&&n&&f&&b(d)}function b(e){if(d=e,m||!n||!f)return;m=!0;let t=`${T}?conversationId=${encodeURIComponent(n)}&since=${encodeURIComponent(f.toISOString())}&stream=1`;s.streamGet(t).then(i=>s.readEvents(i,c=>{if(m){if(c.type==="message"&&c.message){let r=S(c.message);if(p.has(r)){u(c.message.createdAt);return}p.add(r),e.onMessage(c.message),u(c.message.createdAt);return}m=!1,c.type==="done"&&u(c.cursor,!1),w(c.type==="error"?C:H)}}).finally(()=>{m&&(m=!1,w(H))})).catch(()=>{m=!1,w(C)})}async function k(e,t){try{return await s.stream(T,{message:e,visitorId:g,conversationId:n??void 0},t)}catch(i){throw i instanceof Error&&i.name==="StaleConversation"?new h(i.message):i}}async function E(e,t,i){let c=await k(e,y.signal);await s.readEvents(c,r=>{if(i(),t.onTick?.(),r.type==="text"){t.onDelta(r.delta);return}if(r.type==="tool"){t.onTool(r.name,r.args);return}if(r.type==="escalate"){t.onEscalate();return}if(r.type==="error"){u(r.cursor),t.onError(r.message??"Something went wrong",r.code);return}r.conversationId&&(n=r.conversationId,a.save("conversation",r.conversationId)),u(r.cursor),R(),t.onDone(r.conversationId??n,r.escalated)})}return{get visitorId(){return g},get conversationId(){return n},get streaming(){return A},async loadConfig(){return s.json(T)},async loadHistory(){if(!n)return null;let e=await s.json(`${T}?conversationId=${encodeURIComponent(n)}`);for(let t of e.messages??[])(t.sender==="owner"||t.sender==="agent")&&p.add(S(t));return I(e.messages??[]),R(),e},listenForOwnerReplies(e){b(e)},stopListening(){m=!1,d=null,o&&(clearTimeout(o),o=null)},async send(e,t){if(A)return;A=!0,y=new AbortController;let i=t.inactivityTimeoutMs??L,c=null,r=()=>{c&&clearTimeout(c),c=setTimeout(()=>{y?.abort(),t.onError("Response timed out. Please try again.")},i)};r();try{await E(e,t,r)}catch(_){_ instanceof h?(n=null,f=null,p.clear(),a.save("conversation",""),r(),await E(e,t,r)):y?.signal.aborted||t.onError(_ instanceof Error?_.message:"Something went wrong")}finally{c&&clearTimeout(c),A=!1,y=null}},stop(){y?.abort()}}}return G(K);})();
 
 /* helpers — dom utilities, markdown, variant registry */
   var DEFAULT_API_BASE = (function () {
@@ -3364,6 +3364,7 @@ registerTrigger("pill", {
       this._open = false;            // whether the chat panel is visible
       this._streaming = false;       // true while an AI response is being streamed in
       this._thinking = null;          // active variant thinking controller, or null
+      this._seenOwnerMessages = new Set(); // owner replies already rendered
       this._apiBase = null;          // API base URL (e.g. "https://ziyarn.vercel.app")
       this._conversationId = null;   // current conversation ID (persisted in localStorage)
       this._visitorId = null;        // unique visitor ID (persisted in localStorage)
@@ -3874,18 +3875,14 @@ registerTrigger("pill", {
               //   "owner"   = human support agent
               //   role user = the visitor
               //   role assistant = the AI agent
-              if (message.sender === "owner")
+              if (message.sender === "owner") {
+                self._seenOwnerMessages.add(self._ownerMessageKey(message));
                 self._appendMessage("owner", message.content || "");
-              else if (message.role === "user")
+              } else if (message.role === "user")
                 self._appendMessage("user", message.content || "");
               else if (message.role === "assistant")
                 self._appendMessage("agent", message.content || "");
             });
-            // A conversation that was escalated keeps getting human replies,
-            // so start listening before the visitor says anything.
-            if (data.conversation && data.conversation.status === "escalated") {
-              self._listenForOwner();
-            }
             return true;
           }
           return false;
@@ -3895,7 +3892,19 @@ registerTrigger("pill", {
           return false;
         });
 
+      // Queue the listener before history resolves. The session starts it as
+      // soon as it has both the conversation id and the newest timestamp.
+      this._listenForOwner();
       void restored;
+    }
+
+    _ownerMessageKey(message) {
+      if (message && message.id) return "id:" + message.id;
+      return (
+        (message && message.createdAt ? message.createdAt : "") +
+        ":" +
+        (message && message.content ? message.content : "")
+      );
     }
 
     // -------------------------------------------------------------------------
@@ -3907,6 +3916,9 @@ registerTrigger("pill", {
       this._session.listenForOwnerReplies({
         onMessage: function (message) {
           if (message.sender !== "owner" || !message.content) return;
+          var key = self._ownerMessageKey(message);
+          if (self._seenOwnerMessages.has(key)) return;
+          self._seenOwnerMessages.add(key);
           self._appendMessage("owner", message.content);
         },
       });
