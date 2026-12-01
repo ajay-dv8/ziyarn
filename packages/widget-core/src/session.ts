@@ -43,6 +43,7 @@ export interface SendHandlers {
 }
 
 export interface OwnerReply {
+  id?: string;
   sender?: string;
   content?: string | null;
   createdAt?: string | null;
@@ -67,7 +68,10 @@ export interface Session {
 
 const DEFAULT_INACTIVITY_MS = 90_000;
 const OWNER_REPLY_RETRY_MS = 2_500;
-const OWNER_REPLY_RECONNECT_MS = 200;
+// The server uses gte(since), so the last message is redelivered on each
+// reconnect. Dedupe it and pace reconnects at the poll interval instead of
+// reconnecting immediately.
+const OWNER_REPLY_RECONNECT_MS = 500;
 
 export function createSession(config: SessionConfig): Session {
   const transport: Transport = createTransport({
@@ -88,11 +92,23 @@ export function createSession(config: SessionConfig): Session {
   let listening = false;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let ownerHandlers: { onMessage(message: OwnerReply): void } | null = null;
+  const seenOwnerMessages = new Set<string>();
 
-  const rememberTime = (value?: string | null) => {
+  const ownerMessageKey = (message: OwnerReply) =>
+    message.id
+      ? `id:${message.id}`
+      : `${message.createdAt ?? ""}:${message.content ?? ""}`;
+
+  const rememberTime = (value?: string | null, startListening = true) => {
     if (!value) return;
     const parsed = Date.parse(value);
-    if (!Number.isNaN(parsed)) lastMessageAt = new Date(parsed);
+    if (Number.isNaN(parsed)) return;
+    // The cursor must only move forward. The server's "done" time is no
+    // longer used: message timestamps come from the database.
+    if (!lastMessageAt || parsed > lastMessageAt.getTime()) {
+      lastMessageAt = new Date(parsed);
+    }
+    if (startListening) maybeListen();
   };
 
   const rememberNewest = (messages: HistoryMessage[]) => {
@@ -113,16 +129,24 @@ export function createSession(config: SessionConfig): Session {
     }, delay);
   }
 
+  /** Starts the owner stream as soon as the id and cursor are both ready. */
+  function maybeListen() {
+    if (ownerHandlers && !listening && conversationId && lastMessageAt) {
+      listen(ownerHandlers);
+    }
+  }
+
   /**
-   * Long-polls for a human reply, then reconnects immediately: the server
-   * closes the stream when there is nothing new, so a short reconnect is the
-   * loop. Errors back off, because a down server would otherwise be polled
-   * twice a second forever.
+   * Long-polls for a human reply. The server holds the stream open for ~8s and
+   * then closes, so a short reconnect is the loop. Errors back off, because a
+   * down server would otherwise be polled twice a second forever.
    */
   function listen(handlers: { onMessage(message: OwnerReply): void }) {
+    // Keep the handler even when the conversation is not ready yet. Callers
+    // used to lose the listener entirely when this ran before history loaded.
+    ownerHandlers = handlers;
     if (listening || !conversationId || !lastMessageAt) return;
     listening = true;
-    ownerHandlers = handlers;
 
     const path =
       `${CHAT_PATH}?conversationId=${encodeURIComponent(conversationId)}` +
@@ -131,20 +155,36 @@ export function createSession(config: SessionConfig): Session {
     transport
       .streamGet(path)
       .then((source) =>
-        transport.readEvents<DeltaEvent>(source, (event) => {
-          if (event.type === "message" && event.message) {
-            handlers.onMessage(event.message);
-            rememberTime(event.message.createdAt);
-            return;
-          }
-          listening = false;
-          if (event.type === "done") rememberTime(event.serverTime);
-          schedule(
-            event.type === "error"
-              ? OWNER_REPLY_RETRY_MS
-              : OWNER_REPLY_RECONNECT_MS,
-          );
-        }),
+        transport
+          .readEvents<DeltaEvent>(source, (event) => {
+            if (!listening) return;
+            if (event.type === "message" && event.message) {
+              const key = ownerMessageKey(event.message);
+              if (seenOwnerMessages.has(key)) {
+                rememberTime(event.message.createdAt);
+                return;
+              }
+              seenOwnerMessages.add(key);
+              handlers.onMessage(event.message);
+              rememberTime(event.message.createdAt);
+              return;
+            }
+            listening = false;
+            if (event.type === "done") rememberTime(event.cursor, false);
+            schedule(
+              event.type === "error"
+                ? OWNER_REPLY_RETRY_MS
+                : OWNER_REPLY_RECONNECT_MS,
+            );
+          })
+          .finally(() => {
+            // A proxy can close the stream without a done frame. Reconnect
+            // instead of leaving `listening` stuck true forever.
+            if (listening) {
+              listening = false;
+              schedule(OWNER_REPLY_RECONNECT_MS);
+            }
+          }),
       )
       .catch(() => {
         listening = false;
@@ -198,6 +238,9 @@ export function createSession(config: SessionConfig): Session {
         return;
       }
       if (event.type === "error") {
+        // The AI failed, but the visitor message was persisted. Starting the
+        // owner stream from it lets a human answer without a refresh.
+        rememberTime(event.cursor);
         handlers.onError(event.message ?? "Something went wrong", event.code);
         return;
       }
@@ -206,7 +249,10 @@ export function createSession(config: SessionConfig): Session {
         conversationId = event.conversationId;
         store.save("conversation", event.conversationId);
       }
-      rememberTime(event.serverTime ?? new Date().toISOString());
+      // The server sends the database timestamp of the message it just saved.
+      // Falling back to the browser clock would reintroduce cursor skew.
+      rememberTime(event.cursor);
+      maybeListen();
       handlers.onDone(event.conversationId ?? conversationId, event.escalated);
     });
   }
@@ -231,7 +277,13 @@ export function createSession(config: SessionConfig): Session {
       const history = await transport.json<HistoryResponse>(
         `${CHAT_PATH}?conversationId=${encodeURIComponent(conversationId)}`,
       );
+      for (const message of history.messages ?? []) {
+        if (message.sender === "owner" || message.sender === "agent") {
+          seenOwnerMessages.add(ownerMessageKey(message));
+        }
+      }
       rememberNewest(history.messages ?? []);
+      maybeListen();
       return history;
     },
 
@@ -274,6 +326,7 @@ export function createSession(config: SessionConfig): Session {
           // Start a fresh conversation and try once more.
           conversationId = null;
           lastMessageAt = null;
+          seenOwnerMessages.clear();
           store.save("conversation", "");
           resetInactivity();
           await runTurn(text, handlers, resetInactivity);

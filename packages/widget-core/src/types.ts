@@ -56,6 +56,7 @@ export interface AgentConfig {
 
 /** One message as the history endpoint returns it. */
 export interface HistoryMessage {
+  id?: string;
   /** Owner replies are tagged with `sender`; the agent with `role`. */
   sender?: "owner" | "visitor" | "agent";
   role?: "user" | "assistant" | "tool" | "system";
@@ -76,14 +77,22 @@ export type StreamEvent =
   | {
       type: "done";
       conversationId?: string;
+      /** Database timestamp of the last persisted message for this turn. */
+      cursor?: string;
       serverTime?: string;
       /** The turn was paused because a human owns the conversation. */
       escalated?: boolean;
     }
-  | { type: "error"; message?: string; code?: string };
+  | {
+      type: "error";
+      message?: string;
+      code?: string;
+      /** The visitor message timestamp, so owner replies can still stream. */
+      cursor?: string;
+    };
 
 /** Events on the owner-reply delta stream. */
 export type DeltaEvent =
   | { type: "message"; message?: HistoryMessage }
-  | { type: "done"; serverTime?: string }
+  | { type: "done"; cursor?: string; serverTime?: string }
   | { type: "error" };
