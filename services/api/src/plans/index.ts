@@ -15,6 +15,7 @@ export {
   clampWidgetVariantForPlan,
   getPlanLimits,
   highestPlan,
+  planAllowsIdentifiedChat,
   planAllowsWidgetVariant,
 } from "@repo/api/plans/server";
 

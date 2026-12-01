@@ -9,6 +9,7 @@ import {
   clampWidgetVariantForPlan,
   getPlanLimits,
   highestPlan,
+  planAllowsIdentifiedChat,
   planAllowsWidgetVariant,
 } from "@repo/api/plans"
 
@@ -135,6 +136,19 @@ describe("assertCanStartConversation", () => {
     expect(() =>
       assertCanStartConversation(getPlanLimits("free"), 99),
     ).not.toThrow()
+  })
+})
+
+describe("identified chat allowance", () => {
+  it("includes Business, Enterprise and Custom", () => {
+    expect(planAllowsIdentifiedChat("pro")).toBe(true)
+    expect(planAllowsIdentifiedChat("ultimate")).toBe(true)
+    expect(planAllowsIdentifiedChat("custom")).toBe(true)
+  })
+
+  it("excludes Free and Plus", () => {
+    expect(planAllowsIdentifiedChat("free")).toBe(false)
+    expect(planAllowsIdentifiedChat("standard")).toBe(false)
   })
 })
 

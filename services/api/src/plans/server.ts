@@ -23,6 +23,8 @@ export type PlanLimits = {
   maxProductsPerDomain: number;
   /** Max team members (owners + agents) on this plan. */
   maxMembers: number;
+  /** Signed-in customer chat (host-provided identity). */
+  identifiedChat: boolean;
   /**
    * Widgets this plan may use. A domain on a plan that does not include its
    * widget falls back to the first entry, so a downgrade can never leave a
@@ -45,6 +47,7 @@ export const PLAN_LIMITS: Record<Plan, PlanLimits> = {
     emailsPerMonth: 0,
     maxProductsPerDomain: 0,
     maxMembers: 1,
+    identifiedChat: false,
     // The free plan gets the classic bubble only.
     widgetVariants: ["classic"],
   },
@@ -57,6 +60,7 @@ export const PLAN_LIMITS: Record<Plan, PlanLimits> = {
     emailsPerMonth: 500,
     maxProductsPerDomain: 100,
     maxMembers: 3,
+    identifiedChat: false,
     widgetVariants: [...WIDGET_VARIANT_IDS],
   },
   pro: {
@@ -68,6 +72,7 @@ export const PLAN_LIMITS: Record<Plan, PlanLimits> = {
     emailsPerMonth: 2000,
     maxProductsPerDomain: 500,
     maxMembers: 10,
+    identifiedChat: true,
     widgetVariants: [...WIDGET_VARIANT_IDS],
   },
   ultimate: {
@@ -79,6 +84,7 @@ export const PLAN_LIMITS: Record<Plan, PlanLimits> = {
     emailsPerMonth: 10000,
     maxProductsPerDomain: 3000,
     maxMembers: Number.POSITIVE_INFINITY,
+    identifiedChat: true,
     widgetVariants: [...WIDGET_VARIANT_IDS],
   },
   custom: {
@@ -90,9 +96,15 @@ export const PLAN_LIMITS: Record<Plan, PlanLimits> = {
     emailsPerMonth: Number.POSITIVE_INFINITY,
     maxProductsPerDomain: Number.POSITIVE_INFINITY,
     maxMembers: Number.POSITIVE_INFINITY,
+    identifiedChat: true,
     widgetVariants: [...WIDGET_VARIANT_IDS],
   },
 };
+
+/** True when a plan may use signed-in customer chat. */
+export function planAllowsIdentifiedChat(plan: Plan): boolean {
+  return getPlanLimits(plan).identifiedChat;
+}
 
 /** True when a plan may use the given widget. */
 export function planAllowsWidgetVariant(
