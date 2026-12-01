@@ -25,6 +25,7 @@ describe("planFeatures", () => {
     expect(byLabel["Marketing emails"]).toBe(false)
     expect(byLabel["Catalog products"]).toBe(false)
     expect(byLabel["Choose your widget"]).toBe(false)
+    expect(byLabel["Signed-in customer chat"]).toBe(false)
   })
 
   it("shows each plan's own numbers", () => {
@@ -44,6 +45,18 @@ describe("planFeatures", () => {
       )
       expect(widget?.included).toBe(true)
     }
+  })
+
+  it("shows signed-in customer chat on Business and Enterprise only", () => {
+    const rowOn = (plan: "free" | "standard" | "pro" | "ultimate") =>
+      planFeatures(plan).find(
+        (feature) => feature.label === "Signed-in customer chat",
+      )?.included
+
+    expect(rowOn("free")).toBe(false)
+    expect(rowOn("standard")).toBe(false)
+    expect(rowOn("pro")).toBe(true)
+    expect(rowOn("ultimate")).toBe(true)
   })
 
   it("gives Custom its own rows rather than a wall of unlimited limits", () => {

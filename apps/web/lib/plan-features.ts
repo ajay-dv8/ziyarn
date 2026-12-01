@@ -84,6 +84,10 @@ const FEATURE_ROWS: readonly FeatureRow[] = [
     label: () => "Choose your widget",
     included: (limits) => limits.widgetVariants.length > 1,
   },
+  {
+    label: () => "Signed-in customer chat",
+    included: (limits) => limits.identifiedChat,
+  },
 ];
 
 /**
