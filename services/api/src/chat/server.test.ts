@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  buildDeltaStream,
   customerFacingAiErrorMessage,
   systemPromptFor,
 } from "@repo/api/chat/server";
@@ -218,5 +219,71 @@ describe("systemPromptFor", () => {
     expect(prompt).toContain(
       "page: https://www.urbanplusgh.com/products/tote",
     );
+  });
+});
+
+describe("buildDeltaStream", () => {
+  it("returns the last message timestamp as the cursor", async () => {
+    const since = new Date("2026-01-01T00:00:00.000Z");
+    const lastMessageAt = new Date("2026-01-01T00:00:05.000Z");
+
+    const response = buildDeltaStream(
+      async () => [{ id: "message-1", createdAt: lastMessageAt }],
+      "conversation-1",
+      since,
+      "owner",
+      { maxWaitMs: 1, intervalMs: 0 },
+    );
+
+    const body = await response.text();
+
+    expect(body).toContain('"cursor":"2026-01-01T00:00:05.000Z"');
+    expect(body).not.toContain('"serverTime"');
+  });
+
+  it("does not resend a message on later polls", async () => {
+    let calls = 0;
+    const response = buildDeltaStream(
+      async () => {
+        calls += 1;
+        return [{ id: "message-1", createdAt: new Date() }];
+      },
+      "conversation-1",
+      new Date(),
+      "owner",
+      { maxWaitMs: 30, intervalMs: 2 },
+    );
+
+    const body = await response.text();
+
+    expect(calls).toBeGreaterThan(1);
+    expect(body.match(/"type":"message"/g)).toHaveLength(1);
+  });
+
+  it("delivers a new message without closing the stream", async () => {
+    let calls = 0;
+    const first = new Date("2026-01-01T00:00:05.000Z");
+    const second = new Date("2026-01-01T00:00:06.000Z");
+    const response = buildDeltaStream(
+      async () => {
+        calls += 1;
+        return calls === 1
+          ? [{ id: "message-1", createdAt: first }]
+          : [
+              { id: "message-1", createdAt: first },
+              { id: "message-2", createdAt: second },
+            ];
+      },
+      "conversation-1",
+      new Date("2026-01-01T00:00:00.000Z"),
+      "owner",
+      { maxWaitMs: 30, intervalMs: 2 },
+    );
+
+    const body = await response.text();
+
+    expect((body.match(/"id":"message-1"/g) ?? [])).toHaveLength(1);
+    expect((body.match(/"id":"message-2"/g) ?? [])).toHaveLength(1);
+    expect(body).toContain('"cursor":"2026-01-01T00:00:06.000Z"');
   });
 });

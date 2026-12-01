@@ -92,7 +92,7 @@ const forbiddenMutation = () =>
     "Viewers can only read conversations",
   );
 
-export const CONTEXT_WINDOW_MESSAGES = 20;
+export const CONTEXT_WINDOW_MESSAGES = 10;
 
 /** CORS headers — widget runs inside arbitrary host pages. */
 export const CORS_HEADERS: Record<string, string> = {
@@ -187,22 +187,26 @@ export function systemPromptFor(
 }
 
 /** SSE delta stream constants. */
-const DELTA_INTERVAL_MS = 1000;
+const DELTA_INTERVAL_MS = 500;
 const DELTA_MAX_WAIT_MS = 8000;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
- * SSE delta stream: waits for new messages after `since` and pushes them,
- * then closes. Serverless-safe: each request holds at most ~8s; clients
- * reconnect immediately. No broker needed.
+ * SSE delta stream: pushes messages after `since` as they appear, then closes
+ * after ~8s. Holding the stream open lets the client receive several messages
+ * without reconnecting after each one. No broker needed.
  */
-function buildDeltaStream(
+export function buildDeltaStream(
   listMessagesSince: (id: string, since: Date, sender?: "owner") => Promise<unknown[]>,
   conversationId: string,
   since: Date,
   senderFilter: "owner" | undefined,
+  options: { maxWaitMs?: number; intervalMs?: number } = {},
 ) {
+  const maxWaitMs = options.maxWaitMs ?? DELTA_MAX_WAIT_MS;
+  const intervalMs = options.intervalMs ?? DELTA_INTERVAL_MS;
+
   const stream = new ReadableStream({
     async start(controller) {
       const encoder = new TextEncoder();
@@ -212,29 +216,40 @@ function buildDeltaStream(
         );
 
       const start = Date.now();
+      const sentIds = new Set<string>();
+      let cursor = since;
       try {
         for (;;) {
-          if (Date.now() - start >= DELTA_MAX_WAIT_MS) {
-            send({
-              type: "done",
-              conversationId,
-              serverTime: new Date().toISOString(),
-            });
-            break;
-          }
-          const rows = await listMessagesSince(conversationId, since, senderFilter);
-          if (rows.length > 0) {
-            for (const message of rows) {
-              send({ type: "message", message });
+          const rows = (await listMessagesSince(
+            conversationId,
+            since,
+            senderFilter,
+          )) as Array<{ id?: string; createdAt?: Date }>;
+
+          for (const message of rows) {
+            if (message.id && sentIds.has(message.id)) continue;
+            if (message.id) sentIds.add(message.id);
+            if (
+              message.createdAt instanceof Date &&
+              message.createdAt.getTime() > cursor.getTime()
+            ) {
+              cursor = message.createdAt;
             }
+            send({ type: "message", message });
+          }
+
+          if (Date.now() - start >= maxWaitMs) {
+            // The cursor is the last database timestamp we sent, never the
+            // application server's clock. A message inserted during the query
+            // gap is newer, so the next stream picks it up.
             send({
               type: "done",
               conversationId,
-              serverTime: new Date().toISOString(),
+              cursor: cursor.toISOString(),
             });
             break;
           }
-          await sleep(DELTA_INTERVAL_MS);
+          await sleep(intervalMs);
         }
       } catch (error) {
         console.error({ err: error }, "delta_stream_failed");
@@ -249,6 +264,7 @@ function buildDeltaStream(
     headers: {
       "content-type": "text/event-stream; charset=utf-8",
       "cache-control": "no-cache, no-transform",
+      "x-accel-buffering": "no",
       connection: "keep-alive",
       ...CORS_HEADERS,
     },
@@ -1075,7 +1091,16 @@ export async function handleChatPost(
 
   try {
     const domain = await chatService.resolveDomainBySecret(secret);
-    const agent = await chatService.defaultAgentForDomain(domain.id);
+
+    // visitorId is required by sendMessageSchema, so this key is stable for a
+    // visitor across conversations on the same domain. If that ever becomes
+    // optional, fall back to a salted IP hash here rather than dropping the
+    // limit.
+    const rateKey = `chat:${domain.id}:${body.visitorId}`;
+    const [agent, rateAllowed] = await Promise.all([
+      chatService.defaultAgentForDomain(domain.id),
+      chatRateLimiter.check(rateKey),
+    ]);
     if (!agent) {
       return jsonError(
         404,
@@ -1083,13 +1108,7 @@ export async function handleChatPost(
         "This domain has no agent configured yet",
       );
     }
-
-    // visitorId is required by sendMessageSchema, so this key is stable for a
-    // visitor across conversations on the same domain. If that ever becomes
-    // optional, fall back to a salted IP hash here rather than dropping the
-    // limit.
-    const rateKey = `chat:${domain.id}:${body.visitorId}`;
-    if (!(await chatRateLimiter.check(rateKey))) {
+    if (!rateAllowed) {
       return jsonError(
         429,
         "RATE_LIMITED",
@@ -1135,10 +1154,13 @@ export async function handleChatPost(
       conversationId = conversation.id;
     }
 
-    await chatService.appendMessage(conversationId, {
+    const visitorMessage = await chatService.appendMessage(conversationId, {
       role: "user",
       content: body.message,
     });
+    if (!visitorMessage) {
+      throw new Error("Failed to persist visitor message");
+    }
 
     // A human has taken over. Keep recording the visitor's messages (so the
     // human sees them) but do not let the AI answer until the escalation is
@@ -1155,12 +1177,13 @@ export async function handleChatPost(
           type: "done",
           conversationId,
           escalated: true,
-          serverTime: new Date().toISOString(),
+          cursor: visitorMessage.createdAt.toISOString(),
         })}\n\n`,
         {
           headers: {
             "content-type": "text/event-stream; charset=utf-8",
             "cache-control": "no-cache, no-transform",
+            "x-accel-buffering": "no",
             connection: "keep-alive",
             ...CORS_HEADERS,
           },
@@ -1177,17 +1200,27 @@ export async function handleChatPost(
       await chatService.setConversationStatus(conversationId, "active");
     }
 
-    let activeAiService = aiService;
-    if (resolveAiService) {
+    const resolveActiveAiService = async () => {
+      if (!resolveAiService) return aiService;
       try {
-        activeAiService = (await resolveAiService(domain)) ?? aiService;
+        return (await resolveAiService(domain)) ?? aiService;
       } catch (error) {
         logger.error(
           { err: error, domain: domain.slug },
           "byo_ai_config_failed",
         );
+        return aiService;
       }
-    }
+    };
+
+    // These reads are independent. Starting them together removes several
+    // round trips from the critical path before the model gets a prompt.
+    const [context, catalog, bookingConfig, activeAiService] = await Promise.all([
+      chatService.contextMessages(conversationId),
+      chatService.getProductCatalog(domain.id),
+      chatService.getBookingConfig(domain.id),
+      resolveActiveAiService(),
+    ]);
 
     if (!activeAiService.isConfigured) {
       logger.error({ domain: domain.slug }, "ai_not_configured");
@@ -1197,10 +1230,6 @@ export async function handleChatPost(
         "AI is not configured for this deployment",
       );
     }
-
-    const context = await chatService.contextMessages(conversationId);
-    const catalog = await chatService.getProductCatalog(domain.id);
-    const bookingConfig = await chatService.getBookingConfig(domain.id);
 
     const toolExecutor = createToolExecutor({
       db,
@@ -1263,16 +1292,25 @@ export async function handleChatPost(
             }
           }
 
-          await chatService.appendMessage(conversationId, {
-            role: "assistant",
-            content: fullReply,
-            metadata: JSON.stringify({ streamed: true }),
-          });
+          const assistantMessage = await chatService.appendMessage(
+            conversationId,
+            {
+              role: "assistant",
+              content: fullReply,
+              metadata: JSON.stringify({ streamed: true }),
+            },
+          );
+          if (!assistantMessage) {
+            throw new Error("Failed to persist assistant message");
+          }
 
+          // Use the visitor message time, not the assistant's. An owner can
+          // reply while the AI is streaming, and that reply must not fall
+          // behind the cursor when this turn finishes.
           send({
             type: "done",
             conversationId,
-            serverTime: new Date().toISOString(),
+            cursor: visitorMessage.createdAt.toISOString(),
           });
           logger.info({ conversationId, chars: fullReply.length }, "chat_completed");
         } catch (error) {
@@ -1281,6 +1319,7 @@ export async function handleChatPost(
             type: "error",
             code: isAiModelUnavailableError(error) ? "AI_MODEL_UNAVAILABLE" : "AI_ERROR",
             message: customerFacingAiErrorMessage(error),
+            cursor: visitorMessage.createdAt.toISOString(),
           });
         } finally {
           clearTimeout(abortTimer);
@@ -1293,6 +1332,7 @@ export async function handleChatPost(
       headers: {
         "content-type": "text/event-stream; charset=utf-8",
         "cache-control": "no-cache, no-transform",
+        "x-accel-buffering": "no",
         connection: "keep-alive",
         ...CORS_HEADERS,
       },
