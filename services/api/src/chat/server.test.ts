@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildDeltaStream,
   customerFacingAiErrorMessage,
+  isUniqueViolation,
   systemPromptFor,
 } from "@repo/api/chat/server";
 
@@ -50,6 +51,19 @@ describe("customerFacingAiErrorMessage", () => {
     expect(message).not.toContain("gpt-oss-20b");
     expect(message).not.toContain("paid version");
     expect(message).toContain("human agent");
+  });
+});
+
+describe("isUniqueViolation", () => {
+  it("recognizes a direct and a wrapped Postgres 23505", () => {
+    expect(isUniqueViolation({ code: "23505" })).toBe(true);
+    expect(isUniqueViolation({ cause: { code: "23505" } })).toBe(true);
+  });
+
+  it("ignores other errors", () => {
+    expect(isUniqueViolation(null)).toBe(false);
+    expect(isUniqueViolation(new Error("boom"))).toBe(false);
+    expect(isUniqueViolation({ code: "23503" })).toBe(false);
   });
 });
 

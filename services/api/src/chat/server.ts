@@ -6,6 +6,7 @@ import {
   conversations,
   domainAgentDefaults,
   domains,
+  endUsers,
   messages,
   products,
   bookingSettings,
@@ -74,6 +75,20 @@ export class ConversationServiceError extends Error {
 
 const notFound = () =>
   new ConversationServiceError(404, "NOT_FOUND", "Conversation not found");
+
+const openConversationConflict = () =>
+  new ConversationServiceError(
+    409,
+    "OPEN_CONVERSATION_EXISTS",
+    "This customer already has an open conversation",
+  );
+
+/** Postgres unique_violation, including errors wrapped by the Neon driver. */
+export function isUniqueViolation(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  if ((error as { code?: unknown }).code === "23505") return true;
+  return isUniqueViolation((error as { cause?: unknown }).cause);
+}
 
 const forbidden = () =>
   new ConversationServiceError(403, "FORBIDDEN", "Domain secret mismatch");
@@ -335,6 +350,26 @@ export function createChatService(deps: { db: Database }) {
     return { conversation: row.conversation, domainId: row.domainId };
   };
 
+  const findOpenConversationForEndUserRow = async (
+    domainId: string,
+    endUserId: string,
+  ) => {
+    const [row] = await db
+      .select({ conversation: conversations })
+      .from(conversations)
+      .innerJoin(agents, eq(conversations.agentId, agents.id))
+      .where(
+        and(
+          eq(agents.domainId, domainId),
+          eq(conversations.endUserId, endUserId),
+          inArray(conversations.status, ["active", "escalated"]),
+        ),
+      )
+      .orderBy(desc(conversations.updatedAt))
+      .limit(1);
+    return row?.conversation ?? null;
+  };
+
   return {
     /** Resolves a domain by its embed secret (public widget auth). */
     resolveDomainBySecret: async (secret: string) => {
@@ -409,6 +444,85 @@ export function createChatService(deps: { db: Database }) {
         throw new Error("Failed to create conversation");
       }
       return created;
+    },
+
+    /** An identified customer scoped to the domain that issued the pass. */
+    getEndUser: async (id: string, domainId: string) => {
+      const [endUser] = await db
+        .select()
+        .from(endUsers)
+        .where(and(eq(endUsers.id, id), eq(endUsers.domainId, domainId)))
+        .limit(1);
+      return endUser ?? null;
+    },
+
+    /** The one open identified conversation for a customer, if any. */
+    findOpenConversationForEndUser: async (
+      domainId: string,
+      endUserId: string,
+    ) => findOpenConversationForEndUserRow(domainId, endUserId),
+
+    /** A conversation only when it belongs to this domain and end user. */
+    getConversationForEndUser: async (
+      id: string,
+      domainId: string,
+      endUserId: string,
+    ) => {
+      const [row] = await db
+        .select({ conversation: conversations })
+        .from(conversations)
+        .innerJoin(agents, eq(conversations.agentId, agents.id))
+        .where(
+          and(
+            eq(conversations.id, id),
+            eq(agents.domainId, domainId),
+            eq(conversations.endUserId, endUserId),
+          ),
+        )
+        .limit(1);
+
+      if (!row) throw notFound();
+      return row.conversation;
+    },
+
+    /**
+     * Resumes the customer's open conversation or creates one. Two devices
+     * can race on the first message; the partial unique index decides, and the
+     * loser re-reads the winner.
+     */
+    findOrCreateConversationForEndUser: async (input: {
+      domainId: string;
+      endUserId: string;
+      agentId: string;
+    }) => {
+      const existing = await findOpenConversationForEndUserRow(
+        input.domainId,
+        input.endUserId,
+      );
+      if (existing) return existing;
+
+      try {
+        const [created] = await db
+          .insert(conversations)
+          .values({
+            agentId: input.agentId,
+            endUserId: input.endUserId,
+            visitorId: null,
+          })
+          .returning();
+        if (!created) {
+          throw new Error("Failed to create conversation");
+        }
+        return created;
+      } catch (error) {
+        if (!isUniqueViolation(error)) throw error;
+        const winner = await findOpenConversationForEndUserRow(
+          input.domainId,
+          input.endUserId,
+        );
+        if (winner) return winner;
+        throw error;
+      }
     },
 
     getConversation: async (id: string) => {
@@ -644,11 +758,17 @@ export function createChatService(deps: { db: Database }) {
       status: "active" | "escalated" | "resolved" | "closed",
     ) => {
       await requireConversationAccess(id, userId, true);
-      const [updated] = await db
-        .update(conversations)
-        .set({ status, updatedAt: new Date() })
-        .where(eq(conversations.id, id))
-        .returning();
+      let updated: typeof conversations.$inferSelect | undefined;
+      try {
+        [updated] = await db
+          .update(conversations)
+          .set({ status, updatedAt: new Date() })
+          .where(eq(conversations.id, id))
+          .returning();
+      } catch (error) {
+        if (isUniqueViolation(error)) throw openConversationConflict();
+        throw error;
+      }
       if (status !== "escalated") {
         await markNotificationsReadQuietly(db, userId, id);
       }
@@ -753,12 +873,17 @@ export function createChatService(deps: { db: Database }) {
       status: "active" | "escalated" | "resolved" | "closed",
     ) => {
       await requireConversation(id);
-      const [updated] = await db
-        .update(conversations)
-        .set({ status, updatedAt: new Date() })
-        .where(eq(conversations.id, id))
-        .returning();
-      return updated;
+      try {
+        const [updated] = await db
+          .update(conversations)
+          .set({ status, updatedAt: new Date() })
+          .where(eq(conversations.id, id))
+          .returning();
+        return updated;
+      } catch (error) {
+        if (isUniqueViolation(error)) throw openConversationConflict();
+        throw error;
+      }
     },
 
     /** Active products for a domain (used in system prompt + sell_product). */
