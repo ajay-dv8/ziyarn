@@ -30,7 +30,9 @@ export const aiService = createAiService({
   chat: {
     apiKey: process.env.GEMINI_API_KEY ?? "",
     baseURL: GEMINI_BASE_URL,
-    model: process.env.AI_MODEL ?? "gemini-3.6-flash",
+    // flash-lite answers in ~1-2s on the platform key; 3.6-flash
+    // intermittently hangs or returns 503 before the first token.
+    model: process.env.AI_MODEL ?? "gemini-3.5-flash-lite",
   },
   fallback:
     process.env.OPENROUTER_API_KEY

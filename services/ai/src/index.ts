@@ -201,7 +201,9 @@ const TOOL_DEFINITIONS: OpenAI.Chat.Completions.ChatCompletionTool[] = [
   },
 ];
 
-const MAX_TOOL_ROUNDS = 5;
+const MAX_TOOL_ROUNDS = 3;
+const MAX_REPLY_TOKENS = 400;
+const FIRST_TOKEN_TIMEOUT_MS = 12_000;
 
 type StreamInput = {
   systemPrompt: string;
@@ -210,6 +212,8 @@ type StreamInput = {
   executeTool: ToolExecutor;
   temperature?: number;
   signal?: AbortSignal;
+  /** Called once when the provider starts returning a stream. */
+  onFirstChunk?: () => void;
 };
 
 async function* streamWith(
@@ -236,6 +240,7 @@ async function* streamWith(
       {
         model,
         messages: history,
+        max_tokens: MAX_REPLY_TOKENS,
         ...(enabledTools.length > 0 ? { tools: enabledTools } : {}),
         ...(input.temperature !== undefined
           ? { temperature: input.temperature }
@@ -246,6 +251,7 @@ async function* streamWith(
     );
 
     let content = "";
+    let started = false;
     const entries: {
       id: string;
       name: string;
@@ -255,6 +261,10 @@ async function* streamWith(
     const entryByIndex = new Map<number, (typeof entries)[number]>();
 
     for await (const chunk of stream) {
+      if (!started) {
+        started = true;
+        input.onFirstChunk?.();
+      }
       const delta = chunk.choices[0]?.delta;
       if (delta?.content) {
         content += delta.content;
@@ -418,18 +428,51 @@ export function createAiService(opts: {
       let lastError: unknown = null;
       for (const { client, model } of chatModels) {
         let yielded = false;
+        const attempt = new AbortController();
+        const forwardAbort = () => attempt.abort();
+        if (input.signal?.aborted) {
+          attempt.abort();
+        } else {
+          input.signal?.addEventListener("abort", forwardAbort, {
+            once: true,
+          });
+        }
+        let firstTokenTimer: ReturnType<typeof setTimeout> | null = setTimeout(
+          () => {
+            if (!yielded) attempt.abort();
+          },
+          FIRST_TOKEN_TIMEOUT_MS,
+        );
+        const clearFirstTokenTimer = () => {
+          if (!firstTokenTimer) return;
+          clearTimeout(firstTokenTimer);
+          firstTokenTimer = null;
+        };
+
         try {
-          for await (const event of streamWith(client, model, input)) {
-            yielded = true;
+          for await (const event of streamWith(client, model, {
+            ...input,
+            signal: attempt.signal,
+            onFirstChunk: clearFirstTokenTimer,
+          })) {
+            if (!yielded) {
+              yielded = true;
+              clearFirstTokenTimer();
+            }
             yield event;
           }
           return;
         } catch (error) {
           lastError = error;
+          if (input.signal?.aborted) throw error;
           const last = chatModels[chatModels.length - 1];
           if (yielded || !last || last.client === client) {
             throw error;
           }
+          console.warn({ model }, "ai_model_fallback");
+        } finally {
+          clearFirstTokenTimer();
+          input.signal?.removeEventListener("abort", forwardAbort);
         }
       }
       throw lastError;
