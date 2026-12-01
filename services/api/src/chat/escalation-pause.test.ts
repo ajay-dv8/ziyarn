@@ -44,7 +44,9 @@ function chatRequest(message: string) {
 
 describe("handleChatPost escalation pause", () => {
   it("stores the visitor message and skips the AI while escalated", async () => {
-    const appendMessage = vi.fn().mockResolvedValue({ id: "message-1" });
+    const appendMessage = vi
+      .fn()
+      .mockResolvedValue({ id: "message-1", createdAt: new Date() });
     const streamChat = vi.fn();
 
     const response = await handleChatPost(
@@ -71,7 +73,9 @@ describe("handleChatPost escalation pause", () => {
   });
 
   it("reopens a resolved conversation and lets the AI answer again", async () => {
-    const appendMessage = vi.fn().mockResolvedValue({ id: "message-1" });
+    const appendMessage = vi
+      .fn()
+      .mockResolvedValue({ id: "message-1", createdAt: new Date() });
     const setConversationStatus = vi.fn().mockResolvedValue(undefined);
     const streamChat = vi.fn(async function* () {
       yield { type: "text", delta: "Hi! How can I help?" };
@@ -110,7 +114,9 @@ describe("handleChatPost escalation pause", () => {
   });
 
   it("passes the agent's creativity setting to the AI", async () => {
-    const appendMessage = vi.fn().mockResolvedValue({ id: "message-1" });
+    const appendMessage = vi
+      .fn()
+      .mockResolvedValue({ id: "message-1", createdAt: new Date() });
     const streamChat = vi.fn(async function* () {
       yield { type: "text", delta: "Hi! How can I help?" };
     });

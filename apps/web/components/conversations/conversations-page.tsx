@@ -113,18 +113,19 @@ export function ConversationsPage({
 
   /**
    * Open an SSE connection to receive real-time messages for the selected conversation.
-   * Uses a polling pattern: server holds connection up to ~8s, pushes messages, closes.
-   * Client reconnects immediately on close/error with the latest cursor position.
+   * Uses a polling pattern: server holds the connection up to ~8s, pushes
+   * messages, then closes. The client reconnects with the latest cursor.
    */
   const connect = useCallback((since: string) => {
-    if (!selectedConversationRef.current) return;
+    const conversationId = selectedConversationRef.current;
+    if (!conversationId) return;
     if (eventSourceRef.current) {
       eventSourceRef.current.close();
       eventSourceRef.current = null;
     }
     const url =
       API_ROUTES.chat.root + "?conversationId=" +
-      encodeURIComponent(selectedConversationRef.current) +
+      encodeURIComponent(conversationId) +
       "&since=" +
       encodeURIComponent(since) +
       "&stream=1";
@@ -132,10 +133,12 @@ export function ConversationsPage({
     eventSourceRef.current = eventSource;
 
     eventSource.onmessage = (event) => {
+      if (eventSourceRef.current !== eventSource) return;
       let parsed: {
         type?: string;
         message?: MessageRow;
-        serverTime?: string;
+        /** Database timestamp of the last message the server delivered. */
+        cursor?: string;
         error?: string;
       };
       try {
@@ -152,26 +155,36 @@ export function ConversationsPage({
             ? prev
             : [...prev, incomingMessage],
         );
+        // Wait for the stream to close before reconnecting, so a batch of
+        // messages is not cut off after the first one.
         sinceCursorRef.current = incomingMessage.createdAt;
-        // Reconnect with updated cursor for next batch
-        connectRef.current(incomingMessage.createdAt);
         scrollToBottom();
       } else if (parsed.type === "done") {
         eventSource.close();
         eventSourceRef.current = null;
-        // Use server-provided timestamp to avoid client clock skew
+        // The cursor is the last message timestamp from the database. The
+        // server's clock is not a safe cursor for database-created rows.
         const cursor =
-          typeof parsed.serverTime === "string"
-            ? parsed.serverTime
-            : since;
+          typeof parsed.cursor === "string"
+            ? parsed.cursor
+            : (sinceCursorRef.current ?? since);
         sinceCursorRef.current = cursor;
-        setTimeout(() => connectRef.current(cursor), 100);
+        // The server uses gte(since), so the last row is redelivered. Pace
+        // reconnects at the delta poll interval instead of spinning.
+        setTimeout(() => {
+          if (selectedConversationRef.current !== conversationId) return;
+          connectRef.current(cursor);
+        }, 500);
       } else if (parsed.type === "error") {
         eventSource.close();
         eventSourceRef.current = null;
         setTimeout(() => {
-          if (sinceCursorRef.current)
+          if (
+            selectedConversationRef.current === conversationId &&
+            sinceCursorRef.current
+          ) {
             connectRef.current(sinceCursorRef.current);
+          }
         }, 2000);
       }
     };
@@ -181,8 +194,12 @@ export function ConversationsPage({
       eventSource.close();
       eventSourceRef.current = null;
       setTimeout(() => {
-        if (sinceCursorRef.current)
+        if (
+          selectedConversationRef.current === conversationId &&
+          sinceCursorRef.current
+        ) {
           connectRef.current(sinceCursorRef.current);
+        }
       }, 2000);
     };
   }, [scrollToBottom]);
@@ -235,12 +252,11 @@ export function ConversationsPage({
         const history: MessageRow[] = data.messages ?? [];
         history.forEach((message) => seenMessageIdsRef.current.add(message.id));
         setMessages(history);
-        // Set cursor to last message or server time for SSE reconnect
+        // An empty conversation has no database cursor. Start from the epoch
+        // rather than the app server's clock, which can be ahead of the DB.
         const lastMessage = history[history.length - 1];
         const cursor =
-          lastMessage?.createdAt ??
-          (typeof data.serverTime === "string" ? data.serverTime : undefined);
-        if (!cursor) return;
+          lastMessage?.createdAt ?? "1970-01-01T00:00:00.000Z";
         sinceCursorRef.current = cursor;
         connect(cursor);
         requestAnimationFrame(scrollToBottom);
