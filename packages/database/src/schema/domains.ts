@@ -1,4 +1,5 @@
 import {
+  boolean,
   pgTable,
   text,
   timestamp,
@@ -80,6 +81,20 @@ export const domains = pgTable(
     })
       .notNull()
       .default("free"),
+    /**
+     * Stored intent for signed-in customer chat. The effective state is this
+     * flag AND the domain's current plan; the plan can change without a write.
+     */
+    identifiedChatEnabled: boolean("identified_chat_enabled")
+      .notNull()
+      .default(false),
+    /** SHA-256 of the per-domain host server key. The raw key is shown once. */
+    identityKeyHash: text("identity_key_hash"),
+    /** Safe display prefix, e.g. zy_id_AbCd... */
+    identityKeyPrefix: text("identity_key_prefix"),
+    identityKeyCreatedAt: timestamp("identity_key_created_at", {
+      withTimezone: true,
+    }),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -90,6 +105,7 @@ export const domains = pgTable(
   (table) => [
     uniqueIndex("domains_slug_idx").on(table.slug),
     uniqueIndex("domains_embed_secret_idx").on(table.embedSecret),
+    uniqueIndex("domains_identity_key_hash_idx").on(table.identityKeyHash),
     index("domains_owner_id_idx").on(table.ownerId),
     index("domains_workspace_id_idx").on(table.workspaceId),
   ],

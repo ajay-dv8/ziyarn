@@ -1,3 +1,5 @@
+import { sql } from "drizzle-orm";
+
 export * from "@repo/database/schema/auth";
 export * from "@repo/database/schema/admins";
 export * from "@repo/database/schema/ai-config";
@@ -91,6 +93,37 @@ export const domainAgentDefaults = pgTable(
   (table) => [index("domain_agent_defaults_agent_id_idx").on(table.agentId)],
 );
 
+/**
+ * A customer identity asserted by a domain's own login server. It is scoped to
+ * one domain; the same external id on another domain is a different person.
+ */
+export const endUsers = pgTable(
+  "end_users",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    domainId: uuid("domain_id")
+      .notNull()
+      .references(() => domains.id, { onDelete: "cascade" }),
+    /** The host's stable user id. Never accepted from the browser. */
+    externalId: text("external_id").notNull(),
+    email: text("email"),
+    name: text("name"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("end_users_domain_external_id_idx").on(
+      table.domainId,
+      table.externalId,
+    ),
+    index("end_users_domain_id_idx").on(table.domainId),
+  ],
+);
+
 export const conversations = pgTable(
   "conversations",
   {
@@ -100,6 +133,10 @@ export const conversations = pgTable(
       .references(() => agents.id, { onDelete: "cascade" }),
     userId: uuid("user_id").references(() => users.id, {
       onDelete: "set null",
+    }),
+    /** Set only for signed-in customer conversations. */
+    endUserId: uuid("end_user_id").references(() => endUsers.id, {
+      onDelete: "cascade",
     }),
     visitorId: text("visitor_id"),
     title: text("title"),
@@ -122,7 +159,15 @@ export const conversations = pgTable(
   (table) => [
     index("conversations_agent_id_idx").on(table.agentId),
     index("conversations_user_id_idx").on(table.userId),
+    index("conversations_end_user_id_idx").on(table.endUserId),
     index("conversations_visitor_id_idx").on(table.visitorId),
+    // One open conversation per signed-in customer. Anonymous rows have a
+    // NULL end_user_id, so they are outside this predicate.
+    uniqueIndex("conversations_open_end_user_idx")
+      .on(table.endUserId)
+      .where(
+        sql`${table.endUserId} is not null and ${table.status} in ('active', 'escalated')`,
+      ),
   ],
 );
 
