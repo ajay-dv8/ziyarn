@@ -107,6 +107,9 @@ export async function listConversationsAction(
       domainSlug: row.domainSlug,
       domainName: row.domainName,
       visitorId: row.visitorId,
+      endUserName: row.endUserName,
+      endUserEmail: row.endUserEmail,
+      endUserExternalId: row.endUserExternalId,
       title: row.title,
       createdAt: row.createdAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),
@@ -133,6 +136,9 @@ export type ConversationListRow = {
   domainSlug: string;
   domainName: string;
   visitorId: string | null;
+  endUserName: string | null;
+  endUserEmail: string | null;
+  endUserExternalId: string | null;
   title: string | null;
   createdAt: string;
   updatedAt: string;

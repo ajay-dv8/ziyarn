@@ -54,6 +54,21 @@ export const chatRateLimiter = new SharedRateLimiter({
   },
 });
 
+/** A leaked identity key should not be able to mint passes without limit. */
+export const IDENTITY_TOKEN_LIMIT = 300;
+
+export const identityRateLimiter = new SharedRateLimiter({
+  store: createDrizzleRateLimitStore(db),
+  max: IDENTITY_TOKEN_LIMIT,
+  windowMs: CHAT_MESSAGE_WINDOW_MS,
+  onStoreError: (error) => {
+    Sentry.captureException(error, {
+      level: "warning",
+      tags: { area: "identity-rate-limit" },
+    });
+  },
+});
+
 /**
  * Delete counters from windows that have already closed.
  *
