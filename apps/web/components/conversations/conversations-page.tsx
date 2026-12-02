@@ -42,6 +42,15 @@ const STATUS_LABEL: Record<ConversationRow["status"], string> = {
   closed: "Closed",
 };
 
+function endUserLabel(conversation: ConversationRow): string | null {
+  return (
+    conversation.endUserName?.trim() ||
+    conversation.endUserEmail?.trim() ||
+    conversation.endUserExternalId ||
+    null
+  );
+}
+
 /**
  * ConversationsPage — two-panel layout for managing live chat conversations.
  * Left panel: the current domain scope's conversations with status badges.
@@ -330,6 +339,9 @@ export function ConversationsPage({
 
   const selectedConversation =
     conversations.find((conv) => conv.id === selectedId) ?? null;
+  const selectedEndUserLabel = selectedConversation
+    ? endUserLabel(selectedConversation)
+    : null;
 
   return (
     <div className="grid h-full gap-4 lg:grid-cols-[320px_1fr]">
@@ -357,7 +369,8 @@ export function ConversationsPage({
                   >
                     <span className="flex items-center justify-between gap-2">
                       <span className="truncate text-sm font-medium">
-                        {conversation.title ??
+                        {endUserLabel(conversation) ??
+                          conversation.title ??
                           conversation.visitorId ??
                           "Visitor"}
                       </span>
@@ -440,9 +453,11 @@ export function ConversationsPage({
                   <p className="truncate text-xs text-muted-foreground">
                     {lead?.name ?? lead?.email
                       ? lead.name ?? lead.email
-                      : selectedConversation.visitorId
-                        ? `visitor ${selectedConversation.visitorId.slice(0, 8)}`
-                        : "Unknown visitor"}
+                      : selectedEndUserLabel
+                        ? selectedEndUserLabel
+                        : selectedConversation.visitorId
+                          ? `visitor ${selectedConversation.visitorId.slice(0, 8)}`
+                          : "Unknown visitor"}
                     {" · "}
                     {formatFullDateTime(selectedConversation.createdAt)}
                   </p>
