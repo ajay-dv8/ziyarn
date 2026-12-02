@@ -39,6 +39,16 @@ The embed secret is on **Dashboard → Domains → [Domain] → Settings → Emb
 secret**. It authorises the domain, not a person: anyone holding it can post
 to that agent, so treat it like a password.
 
+For signed-in customer chat, also send the short-lived customer pass:
+
+```http
+authorization: Bearer CUSTOMER_PASS
+```
+
+A request with a pass is scoped to that customer. A request without one is
+anonymous. A broken pass is rejected; it never falls back to anonymous. See
+[Signed-in Customer Chat](/docs/identified-customer-chat).
+
 The booking endpoints are public and need no secret — they are keyed by
 `domainId`.
 
@@ -47,6 +57,44 @@ The booking endpoints are public and need no secret — they are keyed by
 They use the session cookie of a signed-in user, so a script can only call them
 with that user's session. Every one of them checks what the caller may do:
 their own domains, and the teams they belong to.
+
+## Identity API (server-to-server)
+
+### Issue a customer pass
+
+```http
+POST /api/chat/identity
+authorization: Bearer YOUR_IDENTITY_KEY
+content-type: application/json
+```
+
+```json
+{
+  "externalId": "customer-123",
+  "email": "customer@example.com",
+  "name": "Sam"
+}
+```
+
+`externalId` is required. `email` and `name` are optional. The response is:
+
+```json
+{
+  "token": "…",
+  "expiresAt": "2026-03-04T10:30:00.000Z"
+}
+```
+
+The pass lasts 30 minutes and is bound to the domain and customer. This endpoint
+has no CORS: call it from your server, never from a browser. The identity key is
+shown once when the feature is enabled.
+
+| Status | Code | Meaning |
+|--------|------|---------|
+| 400 | `INVALID_BODY` | `externalId` is missing or invalid |
+| 401 | `INVALID_IDENTITY_KEY` | The identity key is missing or wrong |
+| 403 | `IDENTIFIED_CHAT_DISABLED` | The feature is off or the plan no longer includes it |
+| 429 | `RATE_LIMITED` | Too many identity requests for this domain |
 
 ## Chat API
 
@@ -79,13 +127,19 @@ GET /api/chat?conversationId=<id>
 
 Returns the messages of one conversation. Requires the embed secret.
 
+Signed-in customers use `GET /api/chat?history=1` with their pass instead of a
+conversation id. The API returns their one open conversation, or an empty
+history with `conversationId: null` if they have none yet. A `history=1` request
+without a pass answers `401 IDENTITY_REQUIRED`.
+
 ### Send a message
 
 ```http
 POST /api/chat
 ```
 
-Headers: `x-embed-secret`, `content-type: application/json`.
+Headers: `x-embed-secret`, `content-type: application/json`, and
+`authorization: Bearer CUSTOMER_PASS` when the customer is signed in.
 
 ```json
 {
@@ -104,6 +158,10 @@ Errors:
 |--------|------|---------|
 | 401 | `MISSING_SECRET` | The `x-embed-secret` header was not sent |
 | 401 | `INVALID_SECRET` | The secret does not match a domain |
+| 401 | `IDENTITY_EXPIRED` | The customer pass expired; fetch a new one |
+| 401 | `INVALID_IDENTITY_TOKEN` | The pass is malformed or belongs to another domain |
+| 401 | `IDENTITY_REQUIRED` | `history=1` was requested without a pass |
+| 403 | `IDENTIFIED_CHAT_DISABLED` | A pass was sent while the feature is off or paused |
 | 403 | `RATE_LIMITED` | Too many conversations for this domain today |
 | 429 | `CONVERSATION_LIMIT_REACHED` | The plan's daily conversation limit is used up |
 

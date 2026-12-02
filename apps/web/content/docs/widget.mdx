@@ -100,6 +100,26 @@ Notes:
   in addition to the script and connect sources below.
 - The iframe URL carries the domain secret, exactly like the script's API calls.
 
+## Signed-in customers
+
+On Business, Enterprise, and Custom plans, a customer who is logged in on your
+site can keep one private chat across devices. Your server exchanges your
+domain's identity key for a short-lived pass, then the widget receives it in
+memory:
+
+```js
+document.querySelector("zy-widget").identify(token);
+document.querySelector("zy-widget").clearIdentity(); // on logout
+```
+
+Never put the pass in `data-*`, `localStorage`, or a URL. The React `ZyWidget`
+and `ChatWidget` accept `identityToken` and `onIdentityExpired` instead. Modern
+Sleek forwards the token to its iframe with `postMessage`, not in the iframe
+URL.
+
+See [Signed-in Customer Chat](/docs/identified-customer-chat) for the server
+endpoint, error codes, and security model.
+
 ## Platform Guides
 
 ### HTML / Vanilla JS
