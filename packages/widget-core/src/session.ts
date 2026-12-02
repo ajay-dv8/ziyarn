@@ -28,6 +28,8 @@ export interface SessionConfig {
   /** The domain's embed secret. */
   secret: string;
   slug: string;
+  /** Short-lived customer pass from the host site. Memory only. */
+  identityToken?: string | null;
 }
 
 export interface SendHandlers {
@@ -64,6 +66,8 @@ export interface Session {
   send(text: string, handlers: SendHandlers): Promise<void>;
   /** Aborts the turn in flight, if any. */
   stop(): void;
+  /** Switches between anonymous and identified mode; a token refresh keeps the chat. */
+  setIdentityToken(token: string | null): void;
 }
 
 const DEFAULT_INACTIVITY_MS = 90_000;
@@ -74,16 +78,22 @@ const OWNER_REPLY_RETRY_MS = 2_500;
 const OWNER_REPLY_RECONNECT_MS = 500;
 
 export function createSession(config: SessionConfig): Session {
+  let identityToken = config.identityToken ?? null;
   const transport: Transport = createTransport({
     apiBase: config.apiBase,
     secret: config.secret,
+    identityToken,
   });
   const store = createStore(config.slug);
 
   const visitorId = store.load("visitor") ?? newVisitorId();
   store.save("visitor", visitorId);
 
-  let conversationId: string | null = store.load("conversation");
+  // An identified session must never resume the browser's anonymous
+  // conversation; the server owns the open conversation for this customer.
+  let conversationId: string | null = identityToken
+    ? null
+    : store.load("conversation");
   /** Newest message seen; the delta stream asks for anything after it. */
   let lastMessageAt: Date | null = null;
   let streaming = false;
@@ -247,7 +257,7 @@ export function createSession(config: SessionConfig): Session {
       // done
       if (event.conversationId) {
         conversationId = event.conversationId;
-        store.save("conversation", event.conversationId);
+        if (!identityToken) store.save("conversation", event.conversationId);
       }
       // The server sends the database timestamp of the message it just saved.
       // Falling back to the browser clock would reintroduce cursor skew.
@@ -273,10 +283,17 @@ export function createSession(config: SessionConfig): Session {
     },
 
     async loadHistory() {
-      if (!conversationId) return null;
-      const history = await transport.json<HistoryResponse>(
-        `${CHAT_PATH}?conversationId=${encodeURIComponent(conversationId)}`,
-      );
+      const path = identityToken
+        ? `${CHAT_PATH}?history=1`
+        : conversationId
+          ? `${CHAT_PATH}?conversationId=${encodeURIComponent(conversationId)}`
+          : null;
+      if (!path) return null;
+
+      const history = await transport.json<HistoryResponse>(path);
+      if (identityToken) {
+        conversationId = history.conversation?.id ?? null;
+      }
       for (const message of history.messages ?? []) {
         if (message.sender === "owner" || message.sender === "agent") {
           seenOwnerMessages.add(ownerMessageKey(message));
@@ -327,7 +344,7 @@ export function createSession(config: SessionConfig): Session {
           conversationId = null;
           lastMessageAt = null;
           seenOwnerMessages.clear();
-          store.save("conversation", "");
+          if (!identityToken) store.save("conversation", "");
           resetInactivity();
           await runTurn(text, handlers, resetInactivity);
         } else if (!abort?.signal.aborted) {
@@ -339,6 +356,28 @@ export function createSession(config: SessionConfig): Session {
         if (inactivity) clearTimeout(inactivity);
         streaming = false;
         abort = null;
+      }
+    },
+
+    setIdentityToken(nextToken) {
+      const normalized = nextToken || null;
+      const wasIdentified = Boolean(identityToken);
+      const isIdentified = Boolean(normalized);
+      identityToken = normalized;
+      transport.setIdentityToken(normalized);
+      if (wasIdentified === isIdentified) return;
+
+      // Login/logout is a different customer: drop the old conversation and
+      // any stream still running for it. A token refresh (same mode) keeps the
+      // chat, so hosts can refresh without tearing the widget down.
+      abort?.abort();
+      conversationId = isIdentified ? null : store.load("conversation");
+      lastMessageAt = null;
+      seenOwnerMessages.clear();
+      listening = false;
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
       }
     },
 

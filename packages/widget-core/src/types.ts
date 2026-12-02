@@ -41,6 +41,8 @@ export interface AgentConfig {
   /** Saved business locations; the widget resolves `[[location: id|label]]`. */
   locations?: AgentLocation[] | null;
   widgetVariant?: string;
+  /** Effective server capability: toggle AND plan. */
+  identifiedChatEnabled?: boolean;
   /** Which chat trigger opens the chat; ids live in @repo/api chat-triggers. */
   chatTrigger?: string;
   /** Trigger customization (pill label, bubble icon source, tooltip). */

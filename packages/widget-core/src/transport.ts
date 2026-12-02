@@ -11,6 +11,8 @@ export interface TransportConfig {
   /** The domain's embed secret. Sent on every request; it authorises the
    *  domain, not a person. */
   secret: string;
+  /** Short-lived customer pass, kept in memory only. */
+  identityToken?: string | null;
 }
 
 export interface Transport {
@@ -26,13 +28,20 @@ export interface Transport {
     stream: ReadableStream<Uint8Array>,
     onEvent: (event: T) => void,
   ): Promise<void>;
+  setIdentityToken(token: string | null): void;
 }
 
-export function createTransport({ apiBase, secret }: TransportConfig): Transport {
+export function createTransport({
+  apiBase,
+  secret,
+  identityToken = null,
+}: TransportConfig): Transport {
   const url = (path: string) => `${apiBase}${path}`;
+  let token = identityToken;
 
   const headers = () => ({
     "x-embed-secret": secret,
+    ...(token ? { authorization: `Bearer ${token}` } : {}),
   });
 
   async function json<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -45,10 +54,14 @@ export function createTransport({ apiBase, secret }: TransportConfig): Transport
       // The API answers `{ error: { code, message } }`; fall back to the status
       // so a proxy's HTML error page still produces a readable message.
       const payload = await response.json().catch(() => ({}));
-      const message =
-        (payload as { error?: { message?: string } })?.error?.message ??
-        `Request failed (${response.status})`;
-      throw new Error(message);
+      const error = (
+        payload as { error?: { code?: string; message?: string } }
+      )?.error;
+      const failure = new Error(
+        error?.message ?? `Request failed (${response.status})`,
+      ) as Error & { code?: string };
+      failure.code = error?.code;
+      throw failure;
     }
 
     return (await response.json()) as T;
@@ -61,7 +74,8 @@ export function createTransport({ apiBase, secret }: TransportConfig): Transport
         ?.error;
       const failure = new Error(
         error?.message ?? `Request failed (${response.status})`,
-      );
+      ) as Error & { code?: string };
+      failure.code = error?.code;
       // The server forgot this conversation. Worth one retry as a fresh one.
       if (error?.code === "NOT_FOUND") failure.name = "StaleConversation";
       throw failure;
@@ -119,5 +133,13 @@ export function createTransport({ apiBase, secret }: TransportConfig): Transport
     return pump();
   }
 
-  return { json, stream, streamGet, readEvents };
+  return {
+    json,
+    stream,
+    streamGet,
+    readEvents,
+    setIdentityToken(nextToken) {
+      token = nextToken;
+    },
+  };
 }

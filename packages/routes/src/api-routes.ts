@@ -100,6 +100,8 @@ export const API_ROUTES = {
   chat: {
     root: CHAT_PATH,
     escalate: CHAT_ESCALATE_PATH,
+    /** Host-server-only pass exchange; never called from a browser. */
+    identity: "/api/chat/identity",
   },
   customers: "/api/customers",
   /** Public liveness/readiness check used by uptime monitoring. */
