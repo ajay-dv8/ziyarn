@@ -14,6 +14,7 @@ import { ChatTriggerPicker } from "@/components/domains/chat-trigger-picker";
 import { CopySecretField } from "@/components/domains/copy-secret-field";
 import { DomainLocationsEditor } from "@/components/domains/domain-locations-editor";
 import { DomainLogoEditor } from "@/components/domains/domain-logo-editor";
+import { IdentifiedChatSettings } from "@/components/domains/identified-chat-settings";
 import { RenameDomainForm } from "@/components/domains/rename-domain-form";
 import { SlugEditor } from "@/components/domains/slug-editor";
 import { WidgetVariantPicker } from "@/components/domains/widget-variant-picker";
@@ -45,6 +46,7 @@ export function DomainSettingsPanel({
   locations,
   aiOverride,
   aiWorkspace,
+  identitySettings,
   embedSecret,
 }: {
   domainId: string;
@@ -59,6 +61,15 @@ export function DomainSettingsPanel({
   locations: DomainLocation[];
   aiOverride: AiConfigView | null;
   aiWorkspace: AiConfigView;
+  identitySettings: {
+    enabled: boolean;
+    effectiveEnabled: boolean;
+    planAllows: boolean;
+    hasKey: boolean;
+    keyPrefix: string | null;
+    keyCreatedAt: string | null;
+    canManage: boolean;
+  };
   embedSecret: string | null;
 }) {
   return (
@@ -144,6 +155,18 @@ export function DomainSettingsPanel({
             domainId={domainId}
             currentTrigger={chatTrigger}
             currentConfig={chatTriggerConfig}
+          />
+        </div>
+      </div>
+
+      <div className="rounded-lg border p-4">
+        <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide">
+          Signed-in customers
+        </p>
+        <div className="mt-3">
+          <IdentifiedChatSettings
+            domainId={domainId}
+            settings={identitySettings}
           />
         </div>
       </div>

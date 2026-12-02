@@ -46,13 +46,17 @@ export default async function DomainsPage({
       // somewhere real rather than rendering an empty shell.
       redirect(APP_ROUTES.DASHBOARD_DOMAINS);
     }
-    const [embedConfig, aiWorkspace, aiOverride] = await Promise.all([
-      domainsService.getEmbedConfig(domain.id, requestHeaders).catch(() => null),
-      aiConfigService.getWorkspaceConfig(requestHeaders),
-      aiConfigService
-        .getDomainOverride(domain.id, requestHeaders)
-        .catch(() => null),
-    ]);
+    const [embedConfig, aiWorkspace, aiOverride, identitySettings] =
+      await Promise.all([
+        domainsService
+          .getEmbedConfig(domain.id, requestHeaders)
+          .catch(() => null),
+        aiConfigService.getWorkspaceConfig(requestHeaders),
+        aiConfigService
+          .getDomainOverride(domain.id, requestHeaders)
+          .catch(() => null),
+        domainsService.getIdentitySettings(domain.id, requestHeaders),
+      ]);
 
     // Settings is a section of this page rather than its own route, so it is
     // selected with ?tab= instead of a path.
@@ -83,6 +87,7 @@ export default async function DomainsPage({
             locations={domain.locations}
             aiOverride={aiOverride}
             aiWorkspace={aiWorkspace}
+            identitySettings={identitySettings}
             embedSecret={embedConfig?.secret ?? null}
           />
         </div>
