@@ -33,6 +33,7 @@ import {
   clampWidgetVariantForPlan,
   getPlanLimits,
   PlanLimitError,
+  planAllowsIdentifiedChat,
   planSchema,
 } from "@repo/api/plans";
 import {
@@ -59,6 +60,7 @@ import {
   domainLocationsPrompt,
   resolveDomainLocations,
 } from "@repo/api/domains/locations";
+import { verifyIdentityPass } from "@repo/api/identity/token";
 
 import { appendMessageSchema } from "@repo/api/chat/schemas";
 
@@ -90,6 +92,105 @@ export function isUniqueViolation(error: unknown): boolean {
   return isUniqueViolation((error as { cause?: unknown }).cause);
 }
 
+export type ChatIdentityResolution =
+  | { kind: "anonymous" }
+  | { kind: "identified"; endUser: { id: string } }
+  | { kind: "error"; response: Response };
+
+/**
+ * Resolves an optional customer pass. No Authorization header means anonymous.
+ * A present header is always checked, so a caller cannot downgrade to
+ * anonymous access by sending a broken pass.
+ */
+export async function resolveChatIdentity(
+  chatService: ChatService,
+  request: Request,
+  domain: { id: string; plan: string; identifiedChatEnabled: boolean },
+): Promise<ChatIdentityResolution> {
+  const header = request.headers.get("authorization");
+  if (!header) return { kind: "anonymous" };
+
+  if (!header.startsWith("Bearer ")) {
+    return {
+      kind: "error",
+      response: jsonError(
+        401,
+        "INVALID_IDENTITY_TOKEN",
+        "Invalid identity token",
+      ),
+    };
+  }
+
+  const result = verifyIdentityPass(header.slice("Bearer ".length).trim(), {
+    expectedDomainId: domain.id,
+  });
+  if (!result.ok) {
+    if (result.reason === "expired") {
+      return {
+        kind: "error",
+        response: jsonError(
+          401,
+          "IDENTITY_EXPIRED",
+          "Your sign-in has expired; sign in again",
+        ),
+      };
+    }
+    return {
+      kind: "error",
+      response: jsonError(
+        401,
+        "INVALID_IDENTITY_TOKEN",
+        "Invalid identity token",
+      ),
+    };
+  }
+
+  if (
+    !domain.identifiedChatEnabled ||
+    !planAllowsIdentifiedChat(planSchema.parse(domain.plan))
+  ) {
+    return {
+      kind: "error",
+      response: jsonError(
+        403,
+        "IDENTIFIED_CHAT_DISABLED",
+        "Signed-in customer chat is not enabled for this domain",
+      ),
+    };
+  }
+
+  const endUser = await chatService.getEndUser(
+    result.claims.endUserId,
+    domain.id,
+  );
+  if (!endUser) {
+    return {
+      kind: "error",
+      response: jsonError(
+        401,
+        "INVALID_IDENTITY_TOKEN",
+        "Invalid identity token",
+      ),
+    };
+  }
+
+  return { kind: "identified", endUser };
+}
+
+/** Anonymous callers must never reach a conversation owned by an end user. */
+export async function getConversationForAnonymousCaller(
+  chatService: ChatService,
+  conversationId: string,
+  domainId: string,
+) {
+  const conversation = await chatService.getConversationForDomain(
+    conversationId,
+    domainId,
+  );
+  if (conversation.endUserId) throw notFound();
+  return conversation;
+}
+
 const forbidden = () =>
   new ConversationServiceError(403, "FORBIDDEN", "Domain secret mismatch");
 
@@ -113,7 +214,7 @@ export const CONTEXT_WINDOW_MESSAGES = 10;
 export const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-  "Access-Control-Allow-Headers": "content-type, x-embed-secret",
+  "Access-Control-Allow-Headers": "content-type, x-embed-secret, authorization",
 };
 
 /** JSON error helper with CORS headers. */
@@ -618,10 +719,14 @@ export function createChatService(deps: { db: Database }) {
           agentName: agents.name,
           domainSlug: domains.slug,
           domainName: domains.name,
+          endUserName: endUsers.name,
+          endUserEmail: endUsers.email,
+          endUserExternalId: endUsers.externalId,
         })
         .from(conversations)
         .innerJoin(agents, eq(conversations.agentId, agents.id))
         .innerJoin(domains, eq(agents.domainId, domains.id))
+        .leftJoin(endUsers, eq(conversations.endUserId, endUsers.id))
         .where(and(...filters))
         .orderBy(desc(conversations.updatedAt))
         .limit(limit);
@@ -642,41 +747,54 @@ export function createChatService(deps: { db: Database }) {
         byConversation.set(message.conversationId, list);
       }
 
-      return rows.map(({ conversation, agentName, domainSlug, domainName }) => {
-        const msgs = byConversation.get(conversation.id) ?? [];
-        const last = msgs[msgs.length - 1] ?? null;
-        const unread = msgs.filter(
-          (message) =>
-            message.sender !== "owner" &&
-            message.createdAt.getTime() > conversation.ownerSeenAt.getTime(),
-        ).length;
-
-        // Derive title from the first user message (truncated to 60 chars)
-        const firstUserMsg = msgs.find((message) => message.role === "user");
-        const derivedTitle =
-          conversation.title ??
-          (firstUserMsg
-            ? firstUserMsg.content.length > 60
-              ? firstUserMsg.content.slice(0, 60) + "…"
-              : firstUserMsg.content
-            : null);
-
-        return {
-          ...conversation,
-          title: derivedTitle,
+      return rows.map(
+        ({
+          conversation,
           agentName,
           domainSlug,
           domainName,
-          lastMessage: last
-            ? {
-                content: last.content,
-                sender: last.sender,
-                createdAt: last.createdAt,
-              }
-            : null,
-          unread,
-        };
-      });
+          endUserName,
+          endUserEmail,
+          endUserExternalId,
+        }) => {
+          const msgs = byConversation.get(conversation.id) ?? [];
+          const last = msgs[msgs.length - 1] ?? null;
+          const unread = msgs.filter(
+            (message) =>
+              message.sender !== "owner" &&
+              message.createdAt.getTime() > conversation.ownerSeenAt.getTime(),
+          ).length;
+
+          // Derive title from the first user message (truncated to 60 chars)
+          const firstUserMsg = msgs.find((message) => message.role === "user");
+          const derivedTitle =
+            conversation.title ??
+            (firstUserMsg
+              ? firstUserMsg.content.length > 60
+                ? firstUserMsg.content.slice(0, 60) + "…"
+                : firstUserMsg.content
+              : null);
+
+          return {
+            ...conversation,
+            title: derivedTitle,
+            agentName,
+            domainSlug,
+            domainName,
+            endUserName,
+            endUserEmail,
+            endUserExternalId,
+            lastMessage: last
+              ? {
+                  content: last.content,
+                  sender: last.sender,
+                  createdAt: last.createdAt,
+                }
+              : null,
+            unread,
+          };
+        },
+      );
     },
 
     /** Messages created after `since`, optionally restricted to a sender. */
@@ -1154,7 +1272,29 @@ export async function handleChatEscalate(
   }
 
   const domain = await chatService.resolveDomainBySecret(secret);
-  const conversation = await chatService.getConversationForDomain(body.conversationId, domain.id);
+  const identity = await resolveChatIdentity(chatService, request, domain);
+  if (identity.kind === "error") return identity.response;
+
+  let conversation;
+  try {
+    conversation =
+      identity.kind === "identified"
+        ? await chatService.getConversationForEndUser(
+            body.conversationId,
+            domain.id,
+            identity.endUser.id,
+          )
+        : await getConversationForAnonymousCaller(
+            chatService,
+            body.conversationId,
+            domain.id,
+          );
+  } catch (error) {
+    if (error instanceof ConversationServiceError) {
+      return jsonError(error.status, error.code, error.message);
+    }
+    throw error;
+  }
 
   await escalateConversationToHuman({
     db,
@@ -1216,12 +1356,17 @@ export async function handleChatPost(
 
   try {
     const domain = await chatService.resolveDomainBySecret(secret);
+    const identity = await resolveChatIdentity(chatService, request, domain);
+    if (identity.kind === "error") return identity.response;
+    const endUserId =
+      identity.kind === "identified" ? identity.endUser.id : null;
 
-    // visitorId is required by sendMessageSchema, so this key is stable for a
-    // visitor across conversations on the same domain. If that ever becomes
-    // optional, fall back to a salted IP hash here rather than dropping the
-    // limit.
-    const rateKey = `chat:${domain.id}:${body.visitorId}`;
+    // Identified people are limited by their end user id, not the browser id
+    // the widget happens to send. Anonymous chat keeps the existing visitor
+    // key.
+    const rateKey = endUserId
+      ? `chat:${domain.id}:user:${endUserId}`
+      : `chat:${domain.id}:${body.visitorId}`;
     const [agent, rateAllowed] = await Promise.all([
       chatService.defaultAgentForDomain(domain.id),
       chatRateLimiter.check(rateKey),
@@ -1244,9 +1389,36 @@ export async function handleChatPost(
     let conversationId = body.conversationId;
     if (conversationId) {
       try {
-        const conversation =
-          await chatService.getConversationForDomain(conversationId, domain.id);
+        const conversation = endUserId
+          ? await chatService.getConversationForEndUser(
+              conversationId,
+              domain.id,
+              endUserId,
+            )
+          : await getConversationForAnonymousCaller(
+              chatService,
+              conversationId,
+              domain.id,
+            );
         conversationId = conversation.id;
+
+        // A resolved conversation is no longer "open". If another device has
+        // already started the next thread, continue that one instead of
+        // reopening a second open conversation (which the partial unique index
+        // would reject).
+        if (
+          endUserId &&
+          (conversation.status === "resolved" ||
+            conversation.status === "closed")
+        ) {
+          const open = await chatService.findOpenConversationForEndUser(
+            domain.id,
+            endUserId,
+          );
+          if (open && open.id !== conversation.id) {
+            conversationId = open.id;
+          }
+        }
       } catch (error) {
         if (error instanceof ConversationServiceError) {
           return jsonError(error.status, error.code, error.message);
@@ -1272,10 +1444,16 @@ export async function handleChatPost(
         throw error;
       }
 
-      const conversation = await chatService.findOrCreateConversation({
-        agentId: agent.id,
-        visitorId: body.visitorId,
-      });
+      const conversation = endUserId
+        ? await chatService.findOrCreateConversationForEndUser({
+            domainId: domain.id,
+            endUserId,
+            agentId: agent.id,
+          })
+        : await chatService.findOrCreateConversation({
+            agentId: agent.id,
+            visitorId: body.visitorId,
+          });
       conversationId = conversation.id;
     }
 
@@ -1291,10 +1469,17 @@ export async function handleChatPost(
     // human sees them) but do not let the AI answer until the escalation is
     // resolved or closed. `escalated` tells the shell to keep its replying
     // loader up instead of rendering the empty-turn fallback.
-    const conversation = await chatService.getConversationForDomain(
-      conversationId,
-      domain.id,
-    );
+    const conversation = endUserId
+      ? await chatService.getConversationForEndUser(
+          conversationId,
+          domain.id,
+          endUserId,
+        )
+      : await getConversationForAnonymousCaller(
+          chatService,
+          conversationId,
+          domain.id,
+        );
     if (conversation.status === "escalated") {
       logger.info({ conversationId }, "chat_paused_for_human");
       return new Response(
@@ -1530,6 +1715,11 @@ export async function handleChatConfig(
           planSchema.parse(domain.plan),
           domain.widgetVariant,
         ),
+        /** Public capability flag; the identity key never appears here. */
+        identifiedChatEnabled: Boolean(
+          domain.identifiedChatEnabled &&
+            planAllowsIdentifiedChat(planSchema.parse(domain.plan)),
+        ),
         /**
          * Which chat trigger opens the chat. Resolved so a row holding a
          * retired id still reports something renderable; `default` means the
@@ -1589,18 +1779,56 @@ export async function handleChatHistory(
     ? new Date(sinceRaw)
     : null;
 
+  const emptyHistory = () =>
+    Response.json(
+      {
+        conversationId: null,
+        mode: "visitor",
+        conversation: null,
+        serverTime: new Date().toISOString(),
+        messages: [],
+      },
+      { headers: CORS_HEADERS },
+    );
+
   try {
     let resolvedId: string;
-    let conversation: { id: string; status: string };
+    let conversation: { id: string; status: string } | null;
     let senderFilter: "owner" | undefined;
     let mode: "visitor" | "owner";
 
     if (secret) {
       const domain = await chatService.resolveDomainBySecret(secret);
-      conversation = await chatService.getConversationForDomain(
-        conversationId!,
-        domain.id,
-      );
+      const identity = await resolveChatIdentity(chatService, request, domain);
+      if (identity.kind === "error") return identity.response;
+
+      if (identity.kind === "identified") {
+        conversation = conversationId
+          ? await chatService.getConversationForEndUser(
+              conversationId,
+              domain.id,
+              identity.endUser.id,
+            )
+          : await chatService.findOpenConversationForEndUser(
+              domain.id,
+              identity.endUser.id,
+            );
+      } else {
+        if (!conversationId) {
+          return jsonError(
+            401,
+            "IDENTITY_REQUIRED",
+            "Sign in to see your conversation history",
+          );
+        }
+        conversation = await getConversationForAnonymousCaller(
+          chatService,
+          conversationId,
+          domain.id,
+        );
+      }
+
+      if (!conversation) return emptyHistory();
       resolvedId = conversation.id;
       mode = "visitor";
       senderFilter = "owner";
@@ -1609,8 +1837,15 @@ export async function handleChatHistory(
       if (!session?.user) {
         return jsonError(401, "UNAUTHORIZED", "Sign in to view conversations");
       }
+      if (!conversationId) {
+        return jsonError(
+          400,
+          "MISSING_CONVERSATION",
+          "conversationId is required",
+        );
+      }
       conversation = await chatService.getConversationForMember(
-        conversationId!,
+        conversationId,
         session.user.id,
       );
       resolvedId = conversation.id;

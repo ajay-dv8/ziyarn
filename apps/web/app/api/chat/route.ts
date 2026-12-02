@@ -55,14 +55,16 @@ export async function POST(request: Request) {
 }
 
 /**
- * GET /api/chat — message history (conversationId) or widget config (no conversationId).
- * All business logic lives in @repo/api/chat.
+ * GET /api/chat — message history (`history=1` or `conversationId`) or widget
+ * config (neither). All business logic lives in @repo/api/chat.
  */
 export async function GET(request: Request) {
   const url = new URL(request.url);
-  const hasConversationId = url.searchParams.get("conversationId");
+  const wantsHistory =
+    url.searchParams.get("history") === "1" ||
+    Boolean(url.searchParams.get("conversationId"));
 
-  if (!hasConversationId) {
+  if (!wantsHistory) {
     return handleChatConfig(chatService, request, { logger });
   }
 

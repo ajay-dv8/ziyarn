@@ -5,6 +5,8 @@ export {
   CORS_HEADERS,
   jsonError,
   systemPromptFor,
+  resolveChatIdentity,
+  getConversationForAnonymousCaller,
   handleChatPost,
   handleChatConfig,
   handleChatHistory,

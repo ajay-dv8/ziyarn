@@ -83,6 +83,10 @@ export type ChatWidgetProps = {
   secret?: string;
   /** Empty string means same-origin, which is right for the dashboard and iframe. */
   apiBase?: string;
+  /** Short-lived host-site pass; kept in memory, never persisted. */
+  identityToken?: string | null;
+  /** The pass expired or the server rejected it; ask the host for a new one. */
+  onIdentityExpired?: () => void;
   /**
    * Refuse to render if the domain's plan no longer includes Modern Sleek.
    * Off in the dashboard preview so an owner can see what they could upgrade to.
@@ -92,12 +96,20 @@ export type ChatWidgetProps = {
   onClose?: () => void;
 };
 
+function errorCode(error: unknown): string | undefined {
+  if (!error || typeof error !== "object" || !("code" in error)) return undefined;
+  const code = (error as { code?: unknown }).code;
+  return typeof code === "string" ? code : undefined;
+}
+
 export function ChatWidget({
   className,
   mode = "demo",
   slug,
   secret,
   apiBase = "",
+  identityToken = null,
+  onIdentityExpired,
   enforcePlan = false,
   onClose,
 }: ChatWidgetProps) {
@@ -130,6 +142,11 @@ export function ChatWidget({
   const stopped = useRef(false);
   const seenOwnerMessages = useRef<Set<string>>(new Set());
   const ownerReplyCount = useRef(0);
+  const onIdentityExpiredRef = useRef(onIdentityExpired);
+
+  useEffect(() => {
+    onIdentityExpiredRef.current = onIdentityExpired;
+  }, [onIdentityExpired]);
 
   const patchMessage = useCallback(
     (id: string, patch: (message: ChatMessage) => ChatMessage) => {
@@ -177,7 +194,12 @@ export function ChatWidget({
     setStatus("loading");
     setStatusMessage("Connecting to the agent…");
 
-    const session = createSession({ apiBase, secret, slug });
+    const session = createSession({
+      apiBase,
+      secret,
+      slug,
+      identityToken,
+    });
     sessionRef.current = session;
 
     void (async () => {
@@ -207,7 +229,11 @@ export function ChatWidget({
         let history: HistoryResponse | null = null;
         try {
           history = await session.loadHistory();
-        } catch {
+        } catch (error) {
+          if (errorCode(error) === "IDENTITY_EXPIRED") {
+            session.setIdentityToken(null);
+            onIdentityExpiredRef.current?.();
+          }
           history = null;
         }
         if (cancelled) return;
@@ -242,6 +268,7 @@ export function ChatWidget({
     appendOwnerMessage,
     attempt,
     enforcePlan,
+    identityToken,
     isDemo,
     secret,
     slug,
@@ -381,12 +408,16 @@ export function ChatWidget({
       onDone: (_conversationId, escalated) => {
         pausedForHuman = escalated === true;
       },
-      onError: (errorMessage, errorCode) => {
+      onError: (errorMessage, code) => {
+        if (code === "IDENTITY_EXPIRED") {
+          session.setIdentityToken(null);
+          onIdentityExpiredRef.current?.();
+        }
         setAwaitingHuman(false);
         patchMessage(replyId, (message) => ({
           ...message,
           error: errorMessage,
-          errorCode,
+          errorCode: code,
         }));
       },
     });
