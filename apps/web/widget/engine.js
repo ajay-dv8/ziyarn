@@ -9,6 +9,7 @@
       this._apiBase = null;          // API base URL (e.g. "https://ziyarn.vercel.app")
       this._conversationId = null;   // current conversation ID (persisted in localStorage)
       this._visitorId = null;        // unique visitor ID (persisted in localStorage)
+      this._identityToken = null;    // short-lived customer pass (memory only)
       this._viewportSync = null;     // visual-viewport listener record (mobile keyboard)
       // ---- Config (from data-* attributes) ----
       this._slug = "";               // domain slug — identifies which business/agent to talk to
@@ -307,10 +308,65 @@
         apiBase: this._apiBase,
         secret: this._secret,
         slug: this._slug,
+        identityToken: this._identityToken,
       });
       this._visitorId = this._session.visitorId;
       this._conversationId = this._session.conversationId;
       return this._session;
+    }
+
+    // -------------------------------------------------------------------------
+    // identify / clearIdentity — host-site login and logout
+    // -------------------------------------------------------------------------
+    // The pass stays in memory. Changing identity tears down the old session
+    // and reloads history so the previous customer's messages cannot linger.
+    identify(token) {
+      this._resetForIdentity(typeof token === "string" ? token : null);
+    }
+
+    clearIdentity() {
+      if (!this._identityToken) return;
+      this._resetForIdentity(null);
+    }
+
+    _resetForIdentity(token) {
+      this._identityToken = token || null;
+      if (!this._root) return; // identify() may run before connectedCallback
+
+      if (this._variant && this._variant.iframe) {
+        this._postIdentityToSleek();
+        return;
+      }
+
+      if (this._session) {
+        this._session.stopListening();
+        this._session.stop();
+        this._session = null;
+      }
+      if (this._abortThinking) this._abortThinking();
+      this._streaming = false;
+      this._reply = "";
+      this._seenOwnerMessages = new Set();
+      this._conversationId = null;
+      if (this._messages) this._messages.textContent = "";
+      if (this._sendBtn) this._sendBtn.disabled = false;
+      if (this._setStatus) this._setStatus("");
+      this._init();
+    }
+
+    _handleIdentityExpired() {
+      this._resetForIdentity(null);
+      this.dispatchEvent(
+        new CustomEvent("ziyarn:identity-expired", { bubbles: true })
+      );
+    }
+
+    _postIdentityToSleek() {
+      if (!this._sleekFrame || !this._sleekFrame.contentWindow) return;
+      this._sleekFrame.contentWindow.postMessage(
+        { type: "ziyarn:identity", token: this._identityToken },
+        this._sleekOrigin || "*"
+      );
     }
 
     // -------------------------------------------------------------------------
@@ -378,8 +434,15 @@
         return;
       }
       embedUrl.searchParams.set("secret", this._secret);
+      this._sleekOrigin = embedUrl.origin;
       this._sleekFrame.src = embedUrl.toString();
       this._sleekFrame.title = this._title || "Chat with us";
+
+      // The token is never in the iframe URL: it crosses by postMessage once
+      // the framed page can receive it.
+      this._sleekFrame.addEventListener("load", function () {
+        self._postIdentityToSleek();
+      });
 
       this._sleekLauncher.addEventListener("click", function () {
         self._setSleekOpen(true);
@@ -401,12 +464,15 @@
       // The iframe asks the host to close itself. event.source is the frame's
       // own window proxy, so another frame on the page cannot trigger this.
       this._sleekMessageHandler = function (event) {
-        if (
-          event.source === self._sleekFrame.contentWindow &&
-          event.data &&
-          event.data.type === "ziyarn:close"
-        ) {
+        if (event.source !== self._sleekFrame.contentWindow || !event.data) {
+          return;
+        }
+        if (event.data.type === "ziyarn:close") {
           self._setSleekOpen(false);
+        } else if (event.data.type === "ziyarn:identity-expired") {
+          self._handleIdentityExpired();
+        } else if (event.data.type === "ziyarn:ready") {
+          self._postIdentityToSleek();
         }
       };
       window.addEventListener("message", this._sleekMessageHandler);
@@ -526,9 +592,18 @@
             });
             return true;
           }
+          // New conversation: show the greeting the variants used to leave to
+          // the first history response.
+          if (self._messages && !self._messages.childElementCount) {
+            self._appendMessage("agent", "Hi there! How can we help you today?");
+          }
           return false;
         })
-        .catch(function () {
+        .catch(function (error) {
+          if (error && error.code === "IDENTITY_EXPIRED") {
+            self._handleIdentityExpired();
+            return false;
+          }
           self._appendMessage("agent", "Hi there! How can we help you today?");
           return false;
         });
@@ -942,7 +1017,11 @@
             self._conversationId = conversationId || self._conversationId;
             self._listenForOwner();
           },
-          onError: function (message) {
+          onError: function (message, code) {
+            if (code === "IDENTITY_EXPIRED") {
+              self._handleIdentityExpired();
+              return;
+            }
             self._abortThinking();
             typing.classList.remove("zy-msg-typing");
             // A card already answered the visitor's question. Provider errors

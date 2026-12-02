@@ -25,6 +25,7 @@ import { ChatWidget } from "@/components/widget/chat-widget";
  */
 export function SleekEmbed({ slug, secret }: { slug: string; secret: string }) {
   const [embedded, setEmbedded] = useState(false);
+  const [identityToken, setIdentityToken] = useState<string | null>(null);
 
   // Production keeps the plan gate. Development skips it so the surface can be
   // exercised against any scratch domain without rewriting that domain's saved
@@ -34,12 +35,28 @@ export function SleekEmbed({ slug, secret }: { slug: string; secret: string }) {
   useEffect(() => {
     const isEmbedded = window.parent !== window;
     setEmbedded(isEmbedded);
-    if (isEmbedded) window.parent.postMessage({ type: "ziyarn:ready" }, "*");
+    if (!isEmbedded) return undefined;
+
+    window.parent.postMessage({ type: "ziyarn:ready" }, "*");
+    const onMessage = (event: MessageEvent) => {
+      if (event.source !== window.parent) return;
+      const data = event.data as { type?: unknown; token?: unknown };
+      if (data?.type !== "ziyarn:identity") return;
+      setIdentityToken(typeof data.token === "string" ? data.token : null);
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
   }, []);
 
   const close = useCallback(() => {
     if (window.parent !== window) {
       window.parent.postMessage({ type: "ziyarn:close" }, "*");
+    }
+  }, []);
+
+  const identityExpired = useCallback(() => {
+    if (window.parent !== window) {
+      window.parent.postMessage({ type: "ziyarn:identity-expired" }, "*");
     }
   }, []);
 
@@ -58,6 +75,8 @@ export function SleekEmbed({ slug, secret }: { slug: string; secret: string }) {
           mode="embed"
           slug={slug}
           secret={secret}
+          identityToken={identityToken}
+          onIdentityExpired={identityExpired}
           enforcePlan={enforcePlan}
           onClose={embedded ? close : undefined}
         />
