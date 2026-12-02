@@ -50,6 +50,8 @@ const deliveredOwnerReplies = new Set();
 const historyAt = new Date(Date.now() - 120_000).toISOString();
 const historyAgentAt = new Date(Date.now() - 110_000).toISOString();
 const turnAt = new Date(Date.now() - 60_000).toISOString();
+/** Authorization values seen by the fake API, newest last. */
+const identityAuthHeaders = [];
 
 function sse(res, events) {
   res.writeHead(200, {
@@ -144,8 +146,13 @@ const server = createServer(async (req, res) => {
   }
 
   if (req.method === "POST") {
+    if (req.headers.authorization) {
+      identityAuthHeaders.push(req.headers.authorization);
+    }
     const body = await readBody(req);
-    const conversationId = `e2e-conv-${body.visitorId ?? "anonymous"}`;
+    const conversationId = req.headers.authorization
+      ? "e2e-identified-conversation"
+      : `e2e-conv-${body.visitorId ?? "anonymous"}`;
     // A model failure after a product card: the card must render, the raw
     // provider message must not.
     if (
@@ -183,6 +190,28 @@ const server = createServer(async (req, res) => {
       },
       { type: "done", conversationId, cursor: turnAt },
     ]);
+    return;
+  }
+
+  // Identified history asks for the open conversation without an id.
+  if (url.searchParams.get("history") === "1") {
+    if (req.headers.authorization) {
+      identityAuthHeaders.push(req.headers.authorization);
+    }
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(
+      JSON.stringify({
+        conversation: { id: "e2e-identified-conversation", status: "active" },
+        messages: [
+          {
+            id: "identified-history",
+            role: "assistant",
+            content: "IDENTIFIED_HISTORY_FROM_SERVER",
+            createdAt: historyAgentAt,
+          },
+        ],
+      }),
+    );
     return;
   }
 
@@ -686,6 +715,75 @@ async function runVariant(variant) {
   await page.close();
 }
 
+async function runIdentity() {
+  console.log(`\n── identified customer ───────────────────────────`);
+  const page = await openPage(
+    `http://localhost:${PORT}/?variant=classic&slug=e2e-identity`,
+  );
+  await new Promise((resolve) => setTimeout(resolve, 2500));
+
+  await page.evaluate(
+    `document.querySelector('zy-widget').identify('e2e-identity-pass')`,
+  );
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+
+  const identifiedMessages =
+    JSON.parse(await page.evaluate(textOf(".zy-messages"))).text ?? "";
+  check(
+    "identity: open conversation loads from history=1",
+    identifiedMessages.includes("IDENTIFIED_HISTORY_FROM_SERVER"),
+    identifiedMessages.replace(/\s+/g, " ").slice(0, 80),
+  );
+  check(
+    "identity: pass is sent on history",
+    identityAuthHeaders.includes("Bearer e2e-identity-pass"),
+    identityAuthHeaders.join(", "),
+  );
+
+  const storage = await page.evaluate(`JSON.stringify({ ...localStorage })`);
+  check(
+    "identity: pass is never written to localStorage",
+    !String(storage).includes("e2e-identity-pass"),
+    String(storage),
+  );
+
+  await page.evaluate(
+    shadowRun(`
+      const input = root.querySelector('.zy-composer input');
+      input.value = 'identified message';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      root.querySelector('.zy-send').click();
+    `),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 2000));
+  check(
+    "identity: pass is sent on send",
+    identityAuthHeaders.at(-1) === "Bearer e2e-identity-pass",
+    identityAuthHeaders.at(-1) ?? "none",
+  );
+
+  await page.evaluate(`document.querySelector('zy-widget').clearIdentity()`);
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+  const clearedMessages =
+    JSON.parse(await page.evaluate(textOf(".zy-messages"))).text ?? "";
+  check(
+    "identity: clearIdentity removes the previous customer's history",
+    !clearedMessages.includes("IDENTIFIED_HISTORY_FROM_SERVER"),
+    clearedMessages.replace(/\s+/g, " ").slice(0, 80),
+  );
+
+  check(
+    "identity: no uncaught errors",
+    page.errors.length === 0,
+    page.errors[0] ?? "",
+  );
+  for (const line of page.logs) console.log(`      page: ${line}`);
+  for (const line of page.errors) {
+    console.log(`      error: ${String(line).split("\n")[0]}`);
+  }
+  await page.close();
+}
+
 // --- Run -------------------------------------------------------------------
 await new Promise((resolve) => server.listen(PORT, resolve));
 await waitForCdp();
@@ -721,6 +819,9 @@ try {
       restoredLocation.href.includes("destination=5.5502%2C-0.2174"),
     JSON.stringify(restoredLocation),
   );
+  await restored.close();
+
+  await runIdentity();
 
   failed = results.filter((result) => !result.ok).length;
 } catch (error) {

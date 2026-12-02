@@ -59,10 +59,10 @@
   var SCRIPT_SRC = document.currentScript && document.currentScript.src;
 
 /* core — @repo/widget-core, bundled (transport, stream, session, store) */
-"use strict";var ZiyarnCore=(()=>{var P=Object.defineProperty;var N=Object.getOwnPropertyDescriptor;var B=Object.getOwnPropertyNames;var x=Object.prototype.hasOwnProperty;var U=(l,s)=>{for(var a in s)P(l,a,{get:s[a],enumerable:!0})},M=(l,s,a,g)=>{if(s&&typeof s=="object"||typeof s=="function")for(let n of B(s))!x.call(l,n)&&n!==a&&P(l,n,{get:()=>s[n],enumerable:!(g=N(s,n))||g.enumerable});return l};var G=l=>M(P({},"__esModule",{value:!0}),l);var K={};U(K,{StaleConversationError:()=>h,createSession:()=>$,createStore:()=>O,createTransport:()=>v,newVisitorId:()=>D});var T="/api/chat";function O(l){let s=a=>`zy:${a}:${l}`;return{load(a){try{return localStorage.getItem(s(a))}catch{return null}},save(a,g){try{localStorage.setItem(s(a),g)}catch{}}}}function D(){return typeof crypto<"u"&&typeof crypto.randomUUID=="function"?crypto.randomUUID():`v-${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`}function v({apiBase:l,secret:s}){let a=o=>`${l}${o}`,g=()=>({"x-embed-secret":s});async function n(o,d={}){let p=await fetch(a(o),{...d,headers:{...g(),...d.headers}});if(!p.ok){let u=(await p.json().catch(()=>({})))?.error?.message??`Request failed (${p.status})`;throw new Error(u)}return await p.json()}let f=async o=>{if(!o.ok||!o.body){let p=(await o.json().catch(()=>({})))?.error,S=new Error(p?.message??`Request failed (${o.status})`);throw p?.code==="NOT_FOUND"&&(S.name="StaleConversation"),S}return o.body};function A(o,d,p){return fetch(a(o),{method:"POST",headers:{...g(),"content-type":"application/json"},body:JSON.stringify(d),signal:p}).then(f)}function y(o){return fetch(a(o),{method:"GET",headers:g()}).then(f)}async function m(o,d){let p=o.getReader(),S=new TextDecoder,u="",I=()=>p.read().then(({done:w,value:R})=>{if(w)return;u+=S.decode(R,{stream:!0});let b=u.split(`
+"use strict";var ZiyarnCore=(()=>{var C=Object.defineProperty;var N=Object.getOwnPropertyDescriptor;var x=Object.getOwnPropertyNames;var U=Object.prototype.hasOwnProperty;var M=(c,n)=>{for(var a in n)C(c,a,{get:n[a],enumerable:!0})},G=(c,n,a,d)=>{if(n&&typeof n=="object"||typeof n=="function")for(let g of x(n))!U.call(c,g)&&g!==a&&C(c,g,{get:()=>n[g],enumerable:!(d=N(n,g))||d.enumerable});return c};var L=c=>G(C({},"__esModule",{value:!0}),c);var V={};M(V,{StaleConversationError:()=>R,createSession:()=>B,createStore:()=>v,createTransport:()=>_,newVisitorId:()=>D});var w="/api/chat";function v(c){let n=a=>`zy:${a}:${c}`;return{load(a){try{return localStorage.getItem(n(a))}catch{return null}},save(a,d){try{localStorage.setItem(n(a),d)}catch{}}}}function D(){return typeof crypto<"u"&&typeof crypto.randomUUID=="function"?crypto.randomUUID():`v-${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`}function _({apiBase:c,secret:n,identityToken:a=null}){let d=r=>`${c}${r}`,g=a,l=()=>({"x-embed-secret":n,...g?{authorization:`Bearer ${g}`}:{}});async function S(r,u={}){let p=await fetch(d(r),{...u,headers:{...l(),...u.headers}});if(!p.ok){let T=(await p.json().catch(()=>({})))?.error,b=new Error(T?.message??`Request failed (${p.status})`);throw b.code=T?.code,b}return await p.json()}let h=async r=>{if(!r.ok||!r.body){let p=(await r.json().catch(()=>({})))?.error,m=new Error(p?.message??`Request failed (${r.status})`);throw m.code=p?.code,p?.code==="NOT_FOUND"&&(m.name="StaleConversation"),m}return r.body};function A(r,u,p){return fetch(d(r),{method:"POST",headers:{...l(),"content-type":"application/json"},body:JSON.stringify(u),signal:p}).then(h)}function f(r){return fetch(d(r),{method:"GET",headers:l()}).then(h)}async function y(r,u){let p=r.getReader(),m=new TextDecoder,T="",b=()=>p.read().then(({done:E,value:I})=>{if(E)return;T+=m.decode(I,{stream:!0});let O=T.split(`
 
-`);u=b.pop()??"";for(let k of b){let E=k.split(`
-`)[0]??"";if(E.startsWith("data:"))try{d(JSON.parse(E.slice(5).trim()))}catch{}}return I()});return I()}return{json:n,stream:A,streamGet:y,readEvents:m}}var h=class extends Error{},L=9e4,C=2500,H=500;function $(l){let s=v({apiBase:l.apiBase,secret:l.secret}),a=O(l.slug),g=a.load("visitor")??D();a.save("visitor",g);let n=a.load("conversation"),f=null,A=!1,y=null,m=!1,o=null,d=null,p=new Set,S=e=>e.id?`id:${e.id}`:`${e.createdAt??""}:${e.content??""}`,u=(e,t=!0)=>{if(!e)return;let i=Date.parse(e);Number.isNaN(i)||((!f||i>f.getTime())&&(f=new Date(i)),t&&R())},I=e=>{for(let t=e.length-1;t>=0;t-=1){let i=e[t]?.createdAt;if(i){u(i);return}}};function w(e){o&&clearTimeout(o),o=setTimeout(()=>{o=null,d&&b(d)},e)}function R(){d&&!m&&n&&f&&b(d)}function b(e){if(d=e,m||!n||!f)return;m=!0;let t=`${T}?conversationId=${encodeURIComponent(n)}&since=${encodeURIComponent(f.toISOString())}&stream=1`;s.streamGet(t).then(i=>s.readEvents(i,c=>{if(m){if(c.type==="message"&&c.message){let r=S(c.message);if(p.has(r)){u(c.message.createdAt);return}p.add(r),e.onMessage(c.message),u(c.message.createdAt);return}m=!1,c.type==="done"&&u(c.cursor,!1),w(c.type==="error"?C:H)}}).finally(()=>{m&&(m=!1,w(H))})).catch(()=>{m=!1,w(C)})}async function k(e,t){try{return await s.stream(T,{message:e,visitorId:g,conversationId:n??void 0},t)}catch(i){throw i instanceof Error&&i.name==="StaleConversation"?new h(i.message):i}}async function E(e,t,i){let c=await k(e,y.signal);await s.readEvents(c,r=>{if(i(),t.onTick?.(),r.type==="text"){t.onDelta(r.delta);return}if(r.type==="tool"){t.onTool(r.name,r.args);return}if(r.type==="escalate"){t.onEscalate();return}if(r.type==="error"){u(r.cursor),t.onError(r.message??"Something went wrong",r.code);return}r.conversationId&&(n=r.conversationId,a.save("conversation",r.conversationId)),u(r.cursor),R(),t.onDone(r.conversationId??n,r.escalated)})}return{get visitorId(){return g},get conversationId(){return n},get streaming(){return A},async loadConfig(){return s.json(T)},async loadHistory(){if(!n)return null;let e=await s.json(`${T}?conversationId=${encodeURIComponent(n)}`);for(let t of e.messages??[])(t.sender==="owner"||t.sender==="agent")&&p.add(S(t));return I(e.messages??[]),R(),e},listenForOwnerReplies(e){b(e)},stopListening(){m=!1,d=null,o&&(clearTimeout(o),o=null)},async send(e,t){if(A)return;A=!0,y=new AbortController;let i=t.inactivityTimeoutMs??L,c=null,r=()=>{c&&clearTimeout(c),c=setTimeout(()=>{y?.abort(),t.onError("Response timed out. Please try again.")},i)};r();try{await E(e,t,r)}catch(_){_ instanceof h?(n=null,f=null,p.clear(),a.save("conversation",""),r(),await E(e,t,r)):y?.signal.aborted||t.onError(_ instanceof Error?_.message:"Something went wrong")}finally{c&&clearTimeout(c),A=!1,y=null}},stop(){y?.abort()}}}return G(K);})();
+`);T=O.pop()??"";for(let k of O){let e=k.split(`
+`)[0]??"";if(e.startsWith("data:"))try{u(JSON.parse(e.slice(5).trim()))}catch{}}return b()});return b()}return{json:S,stream:A,streamGet:f,readEvents:y,setIdentityToken(r){g=r}}}var R=class extends Error{},K=9e4,H=2500,$=500;function B(c){let n=c.identityToken??null,a=_({apiBase:c.apiBase,secret:c.secret,identityToken:n}),d=v(c.slug),g=d.load("visitor")??D();d.save("visitor",g);let l=n?null:d.load("conversation"),S=null,h=!1,A=null,f=!1,y=null,r=null,u=new Set,p=e=>e.id?`id:${e.id}`:`${e.createdAt??""}:${e.content??""}`,m=(e,t=!0)=>{if(!e)return;let s=Date.parse(e);Number.isNaN(s)||((!S||s>S.getTime())&&(S=new Date(s)),t&&E())},T=e=>{for(let t=e.length-1;t>=0;t-=1){let s=e[t]?.createdAt;if(s){m(s);return}}};function b(e){y&&clearTimeout(y),y=setTimeout(()=>{y=null,r&&I(r)},e)}function E(){r&&!f&&l&&S&&I(r)}function I(e){if(r=e,f||!l||!S)return;f=!0;let t=`${w}?conversationId=${encodeURIComponent(l)}&since=${encodeURIComponent(S.toISOString())}&stream=1`;a.streamGet(t).then(s=>a.readEvents(s,i=>{if(f){if(i.type==="message"&&i.message){let o=p(i.message);if(u.has(o)){m(i.message.createdAt);return}u.add(o),e.onMessage(i.message),m(i.message.createdAt);return}f=!1,i.type==="done"&&m(i.cursor,!1),b(i.type==="error"?H:$)}}).finally(()=>{f&&(f=!1,b($))})).catch(()=>{f=!1,b(H)})}async function O(e,t){try{return await a.stream(w,{message:e,visitorId:g,conversationId:l??void 0},t)}catch(s){throw s instanceof Error&&s.name==="StaleConversation"?new R(s.message):s}}async function k(e,t,s){let i=await O(e,A.signal);await a.readEvents(i,o=>{if(s(),t.onTick?.(),o.type==="text"){t.onDelta(o.delta);return}if(o.type==="tool"){t.onTool(o.name,o.args);return}if(o.type==="escalate"){t.onEscalate();return}if(o.type==="error"){m(o.cursor),t.onError(o.message??"Something went wrong",o.code);return}o.conversationId&&(l=o.conversationId,n||d.save("conversation",o.conversationId)),m(o.cursor),E(),t.onDone(o.conversationId??l,o.escalated)})}return{get visitorId(){return g},get conversationId(){return l},get streaming(){return h},async loadConfig(){return a.json(w)},async loadHistory(){let e=n?`${w}?history=1`:l?`${w}?conversationId=${encodeURIComponent(l)}`:null;if(!e)return null;let t=await a.json(e);n&&(l=t.conversation?.id??null);for(let s of t.messages??[])(s.sender==="owner"||s.sender==="agent")&&u.add(p(s));return T(t.messages??[]),E(),t},listenForOwnerReplies(e){I(e)},stopListening(){f=!1,r=null,y&&(clearTimeout(y),y=null)},async send(e,t){if(h)return;h=!0,A=new AbortController;let s=t.inactivityTimeoutMs??K,i=null,o=()=>{i&&clearTimeout(i),i=setTimeout(()=>{A?.abort(),t.onError("Response timed out. Please try again.")},s)};o();try{await k(e,t,o)}catch(P){P instanceof R?(l=null,S=null,u.clear(),n||d.save("conversation",""),o(),await k(e,t,o)):A?.signal.aborted||t.onError(P instanceof Error?P.message:"Something went wrong")}finally{i&&clearTimeout(i),h=!1,A=null}},setIdentityToken(e){let t=e||null,s=!!n,i=!!t;n=t,a.setIdentityToken(t),s!==i&&(A?.abort(),l=i?null:d.load("conversation"),S=null,u.clear(),f=!1,y&&(clearTimeout(y),y=null))},stop(){A?.abort()}}}return L(V);})();
 
 /* helpers — dom utilities, markdown, variant registry */
   var DEFAULT_API_BASE = (function () {
@@ -3368,6 +3368,7 @@ registerTrigger("pill", {
       this._apiBase = null;          // API base URL (e.g. "https://ziyarn.vercel.app")
       this._conversationId = null;   // current conversation ID (persisted in localStorage)
       this._visitorId = null;        // unique visitor ID (persisted in localStorage)
+      this._identityToken = null;    // short-lived customer pass (memory only)
       this._viewportSync = null;     // visual-viewport listener record (mobile keyboard)
       // ---- Config (from data-* attributes) ----
       this._slug = "";               // domain slug — identifies which business/agent to talk to
@@ -3666,10 +3667,65 @@ registerTrigger("pill", {
         apiBase: this._apiBase,
         secret: this._secret,
         slug: this._slug,
+        identityToken: this._identityToken,
       });
       this._visitorId = this._session.visitorId;
       this._conversationId = this._session.conversationId;
       return this._session;
+    }
+
+    // -------------------------------------------------------------------------
+    // identify / clearIdentity — host-site login and logout
+    // -------------------------------------------------------------------------
+    // The pass stays in memory. Changing identity tears down the old session
+    // and reloads history so the previous customer's messages cannot linger.
+    identify(token) {
+      this._resetForIdentity(typeof token === "string" ? token : null);
+    }
+
+    clearIdentity() {
+      if (!this._identityToken) return;
+      this._resetForIdentity(null);
+    }
+
+    _resetForIdentity(token) {
+      this._identityToken = token || null;
+      if (!this._root) return; // identify() may run before connectedCallback
+
+      if (this._variant && this._variant.iframe) {
+        this._postIdentityToSleek();
+        return;
+      }
+
+      if (this._session) {
+        this._session.stopListening();
+        this._session.stop();
+        this._session = null;
+      }
+      if (this._abortThinking) this._abortThinking();
+      this._streaming = false;
+      this._reply = "";
+      this._seenOwnerMessages = new Set();
+      this._conversationId = null;
+      if (this._messages) this._messages.textContent = "";
+      if (this._sendBtn) this._sendBtn.disabled = false;
+      if (this._setStatus) this._setStatus("");
+      this._init();
+    }
+
+    _handleIdentityExpired() {
+      this._resetForIdentity(null);
+      this.dispatchEvent(
+        new CustomEvent("ziyarn:identity-expired", { bubbles: true })
+      );
+    }
+
+    _postIdentityToSleek() {
+      if (!this._sleekFrame || !this._sleekFrame.contentWindow) return;
+      this._sleekFrame.contentWindow.postMessage(
+        { type: "ziyarn:identity", token: this._identityToken },
+        this._sleekOrigin || "*"
+      );
     }
 
     // -------------------------------------------------------------------------
@@ -3737,8 +3793,15 @@ registerTrigger("pill", {
         return;
       }
       embedUrl.searchParams.set("secret", this._secret);
+      this._sleekOrigin = embedUrl.origin;
       this._sleekFrame.src = embedUrl.toString();
       this._sleekFrame.title = this._title || "Chat with us";
+
+      // The token is never in the iframe URL: it crosses by postMessage once
+      // the framed page can receive it.
+      this._sleekFrame.addEventListener("load", function () {
+        self._postIdentityToSleek();
+      });
 
       this._sleekLauncher.addEventListener("click", function () {
         self._setSleekOpen(true);
@@ -3760,12 +3823,15 @@ registerTrigger("pill", {
       // The iframe asks the host to close itself. event.source is the frame's
       // own window proxy, so another frame on the page cannot trigger this.
       this._sleekMessageHandler = function (event) {
-        if (
-          event.source === self._sleekFrame.contentWindow &&
-          event.data &&
-          event.data.type === "ziyarn:close"
-        ) {
+        if (event.source !== self._sleekFrame.contentWindow || !event.data) {
+          return;
+        }
+        if (event.data.type === "ziyarn:close") {
           self._setSleekOpen(false);
+        } else if (event.data.type === "ziyarn:identity-expired") {
+          self._handleIdentityExpired();
+        } else if (event.data.type === "ziyarn:ready") {
+          self._postIdentityToSleek();
         }
       };
       window.addEventListener("message", this._sleekMessageHandler);
@@ -3885,9 +3951,18 @@ registerTrigger("pill", {
             });
             return true;
           }
+          // New conversation: show the greeting the variants used to leave to
+          // the first history response.
+          if (self._messages && !self._messages.childElementCount) {
+            self._appendMessage("agent", "Hi there! How can we help you today?");
+          }
           return false;
         })
-        .catch(function () {
+        .catch(function (error) {
+          if (error && error.code === "IDENTITY_EXPIRED") {
+            self._handleIdentityExpired();
+            return false;
+          }
           self._appendMessage("agent", "Hi there! How can we help you today?");
           return false;
         });
@@ -4301,7 +4376,11 @@ registerTrigger("pill", {
             self._conversationId = conversationId || self._conversationId;
             self._listenForOwner();
           },
-          onError: function (message) {
+          onError: function (message, code) {
+            if (code === "IDENTITY_EXPIRED") {
+              self._handleIdentityExpired();
+              return;
+            }
             self._abortThinking();
             typing.classList.remove("zy-msg-typing");
             // A card already answered the visitor's question. Provider errors
