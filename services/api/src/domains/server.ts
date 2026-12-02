@@ -16,9 +16,11 @@ import {
   assertCanCreateWorkspace,
   clampWidgetVariantForPlan,
   getPlanLimits,
+  planAllowsIdentifiedChat,
   planAllowsWidgetVariant,
   planSchema,
 } from "@repo/api/plans";
+import { generateIdentityKey } from "@repo/api/identity/token";
 import {
   createDomainSchema,
   domainIdSchema,
@@ -35,13 +37,16 @@ import {
   parseDomainLocations,
   resolveDomainLocations,
 } from "@repo/api/domains/locations";
-import type { WorkspaceRole } from "@repo/api/workspaces/roles";
 import { resolveActiveWorkspaceId } from "@repo/api/workspaces/active";
 import {
   findDomainAccess,
   findWorkspaceRole,
   roleCanEditDomainData,
 } from "@repo/api/workspaces/access";
+import {
+  canManageWorkspace,
+  type WorkspaceRole,
+} from "@repo/api/workspaces/roles";
 import { resolveWorkspacePlan } from "@repo/api/workspaces/plan";
 
 export type SessionWithUser = {
@@ -125,6 +130,16 @@ export function createDomainsService(deps: {
   const requireMutationAccess = (workspaceRole: WorkspaceRole) => {
     if (roleCanEditDomainData(workspaceRole)) return;
     throw forbiddenMutation();
+  };
+
+  /** Identity keys are workspace-admin material, not a normal domain edit. */
+  const requireIdentityManager = (workspaceRole: WorkspaceRole) => {
+    if (canManageWorkspace(workspaceRole)) return;
+    throw new DomainServiceError(
+      403,
+      "FORBIDDEN",
+      "Only workspace owners and admins can change signed-in customer chat",
+    );
   };
 
   return {
@@ -390,6 +405,119 @@ export function createDomainsService(deps: {
       requireMutationAccess(workspaceRole);
 
       await db.delete(domains).where(eq(domains.id, domain.id));
+    },
+
+    /** Read-only identity state; any workspace member may see it. */
+    getIdentitySettings: async (id: string, headers: Headers) => {
+      const { domain, workspaceRole } = await requireDomainAccess(id, headers);
+      const planAllows = planAllowsIdentifiedChat(
+        planSchema.parse(domain.plan),
+      );
+
+      return {
+        enabled: domain.identifiedChatEnabled,
+        effectiveEnabled: domain.identifiedChatEnabled && planAllows,
+        planAllows,
+        hasKey: Boolean(domain.identityKeyHash),
+        keyPrefix: domain.identityKeyPrefix,
+        keyCreatedAt: domain.identityKeyCreatedAt?.toISOString() ?? null,
+        canManage: canManageWorkspace(workspaceRole),
+      };
+    },
+
+    /**
+     * Turns the feature on/off. Enabling without a key mints one and returns
+     * the raw value exactly once. Disabling keeps the key and all data.
+     */
+    setIdentifiedChatEnabled: async (
+      id: string,
+      enabled: boolean,
+      headers: Headers,
+    ) => {
+      if (typeof enabled !== "boolean") {
+        throw new DomainServiceError(
+          400,
+          "INVALID_BODY",
+          "enabled must be a boolean",
+        );
+      }
+
+      const { domain, workspaceRole } = await requireDomainAccess(id, headers);
+      requireIdentityManager(workspaceRole);
+
+      if (!enabled) {
+        await db
+          .update(domains)
+          .set({ identifiedChatEnabled: false, updatedAt: new Date() })
+          .where(eq(domains.id, domain.id));
+        return { enabled: false as const };
+      }
+
+      const plan = planSchema.parse(domain.plan);
+      if (!planAllowsIdentifiedChat(plan)) {
+        throw new PlanLimitError(
+          403,
+          "PLAN_LIMIT_EXCEEDED",
+          "Signed-in customer chat is available on Business and above",
+        );
+      }
+
+      const generated = domain.identityKeyHash
+        ? null
+        : generateIdentityKey();
+      const now = new Date();
+      const [updated] = await db
+        .update(domains)
+        .set({
+          identifiedChatEnabled: true,
+          ...(generated
+            ? {
+                identityKeyHash: generated.hash,
+                identityKeyPrefix: generated.prefix,
+                identityKeyCreatedAt: now,
+              }
+            : {}),
+          updatedAt: now,
+        })
+        .where(eq(domains.id, domain.id))
+        .returning({
+          keyPrefix: domains.identityKeyPrefix,
+          keyCreatedAt: domains.identityKeyCreatedAt,
+        });
+
+      return {
+        enabled: true as const,
+        ...(generated ? { key: generated.raw } : {}),
+        keyPrefix: updated?.keyPrefix ?? domain.identityKeyPrefix,
+        keyCreatedAt:
+          updated?.keyCreatedAt?.toISOString() ??
+          domain.identityKeyCreatedAt?.toISOString() ??
+          null,
+      };
+    },
+
+    /** Replaces the key immediately; existing passes expire on their own. */
+    rotateIdentityKey: async (id: string, headers: Headers) => {
+      const { workspaceRole } = await requireDomainAccess(id, headers);
+      requireIdentityManager(workspaceRole);
+
+      const generated = generateIdentityKey();
+      const now = new Date();
+      await db
+        .update(domains)
+        .set({
+          identityKeyHash: generated.hash,
+          identityKeyPrefix: generated.prefix,
+          identityKeyCreatedAt: now,
+          updatedAt: now,
+        })
+        .where(eq(domains.id, id));
+
+      return {
+        key: generated.raw,
+        prefix: generated.prefix,
+        keyCreatedAt: now.toISOString(),
+      };
     },
 
     /**
