@@ -2,9 +2,12 @@ import { describe, expect, it } from "vitest";
 
 import {
   buildDeltaStream,
+  conversationListTitle,
   customerFacingAiErrorMessage,
   isUniqueViolation,
+  mapConversationListRow,
   systemPromptFor,
+  type ConversationListQueryRow,
 } from "@repo/api/chat/server";
 
 describe("customerFacingAiErrorMessage", () => {
@@ -233,6 +236,118 @@ describe("systemPromptFor", () => {
     expect(prompt).toContain(
       "page: https://www.urbanplusgh.com/products/tote",
     );
+  });
+});
+
+const baseConversation: ConversationListQueryRow["conversation"] = {
+  id: "conversation-1",
+  agentId: "agent-1",
+  userId: null,
+  endUserId: null,
+  visitorId: "visitor-1",
+  title: null,
+  status: "active",
+  ownerSeenAt: new Date("2026-01-01T00:00:00.000Z"),
+  metadata: null,
+  createdAt: new Date("2026-01-01T00:00:00.000Z"),
+  updatedAt: new Date("2026-01-01T00:00:00.000Z"),
+};
+
+function conversationRow(
+  overrides: Partial<ConversationListQueryRow> = {},
+): ConversationListQueryRow {
+  return {
+    conversation: baseConversation,
+    agentName: "Agent",
+    domainSlug: "demo",
+    domainName: "Demo",
+    endUserName: null,
+    endUserEmail: null,
+    endUserExternalId: null,
+    lastMessageContent: null,
+    lastMessageSender: null,
+    lastMessageCreatedAt: null,
+    firstUserMessageContent: null,
+    unreadCount: 0,
+    ...overrides,
+  };
+}
+
+describe("conversation list mapping", () => {
+  it("keeps an explicit title, including an empty one", () => {
+    expect(conversationListTitle("Support", "Hello")).toBe("Support");
+    expect(conversationListTitle("", "Hello")).toBe("");
+  });
+
+  it("derives and truncates the title from the first user message", () => {
+    expect(conversationListTitle(null, "Short question")).toBe(
+      "Short question",
+    );
+
+    const longQuestion = "a".repeat(61);
+    expect(conversationListTitle(null, longQuestion)).toBe(
+      `${"a".repeat(60)}…`,
+    );
+    expect(conversationListTitle(null, "")).toBe("");
+  });
+
+  it("maps a conversation with no messages", () => {
+    const row = mapConversationListRow(conversationRow());
+
+    expect(row.title).toBeNull();
+    expect(row.lastMessage).toBeNull();
+    expect(row.unread).toBe(0);
+  });
+
+  it("does not derive a title from assistant messages", () => {
+    const createdAt = new Date("2026-01-01T00:00:05.000Z");
+    const row = mapConversationListRow(
+      conversationRow({
+        lastMessageContent: "Hello",
+        lastMessageSender: "assistant",
+        lastMessageCreatedAt: createdAt,
+      }),
+    );
+
+    expect(row.title).toBeNull();
+    expect(row.lastMessage?.sender).toBe("assistant");
+  });
+
+  it("maps the last message, title, and unread count", () => {
+    const createdAt = new Date("2026-01-01T00:00:05.000Z");
+    const row = mapConversationListRow(
+      conversationRow({
+        lastMessageContent: "Hi",
+        lastMessageSender: "owner",
+        lastMessageCreatedAt: createdAt,
+        firstUserMessageContent: "Question",
+        unreadCount: 2,
+      }),
+    );
+
+    expect(row.title).toBe("Question");
+    expect(row.lastMessage).toEqual({
+      content: "Hi",
+      sender: "owner",
+      createdAt,
+    });
+    expect(row.unread).toBe(2);
+  });
+
+  it("keeps resolved conversations and an owner-only zero unread count", () => {
+    const createdAt = new Date("2026-01-01T00:00:05.000Z");
+    const row = mapConversationListRow(
+      conversationRow({
+        conversation: { ...baseConversation, status: "resolved" },
+        lastMessageContent: "Done",
+        lastMessageSender: "owner",
+        lastMessageCreatedAt: createdAt,
+        unreadCount: 0,
+      }),
+    );
+
+    expect(row.status).toBe("resolved");
+    expect(row.unread).toBe(0);
   });
 });
 

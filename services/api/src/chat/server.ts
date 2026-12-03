@@ -1,4 +1,4 @@
-import { and, count, desc, eq, gte, inArray } from "drizzle-orm";
+import { and, count, desc, eq, gt, gte, inArray, ne, sql } from "drizzle-orm";
 
 import type { Database } from "@repo/database";
 import {
@@ -402,6 +402,61 @@ async function markNotificationsReadQuietly(
   }
 }
 
+export type ConversationListQueryRow = {
+  conversation: typeof conversations.$inferSelect;
+  agentName: string;
+  domainSlug: string;
+  domainName: string;
+  endUserName: string | null;
+  endUserEmail: string | null;
+  endUserExternalId: string | null;
+  lastMessageContent: string | null;
+  lastMessageSender: "visitor" | "owner" | "assistant" | null;
+  lastMessageCreatedAt: Date | null;
+  firstUserMessageContent: string | null;
+  unreadCount: number | null;
+};
+
+export function conversationListTitle(
+  title: string | null,
+  firstUserMessageContent: string | null,
+) {
+  if (title !== null) return title;
+  if (firstUserMessageContent === null) return null;
+  return firstUserMessageContent.length > 60
+    ? `${firstUserMessageContent.slice(0, 60)}…`
+    : firstUserMessageContent;
+}
+
+export function mapConversationListRow(row: ConversationListQueryRow) {
+  const lastMessage =
+    row.lastMessageCreatedAt !== null &&
+    row.lastMessageContent !== null &&
+    row.lastMessageSender !== null
+      ? {
+          content: row.lastMessageContent,
+          sender: row.lastMessageSender,
+          createdAt: row.lastMessageCreatedAt,
+        }
+      : null;
+
+  return {
+    ...row.conversation,
+    title: conversationListTitle(
+      row.conversation.title,
+      row.firstUserMessageContent,
+    ),
+    agentName: row.agentName,
+    domainSlug: row.domainSlug,
+    domainName: row.domainName,
+    endUserName: row.endUserName,
+    endUserEmail: row.endUserEmail,
+    endUserExternalId: row.endUserExternalId,
+    lastMessage,
+    unread: row.unreadCount ?? 0,
+  };
+}
+
 /**
  * Public chat persistence: conversations and messages keyed by a widget
  * visitor. No session user here — the caller (chat API route) authenticates
@@ -715,6 +770,43 @@ export function createChatService(deps: { db: Database }) {
       const filters = [eq(domains.workspaceId, workspaceId)];
       if (domainId) filters.push(eq(domains.id, domainId));
 
+      const lastMessage = db
+        .select({
+          content: messages.content,
+          sender: messages.sender,
+          createdAt: messages.createdAt,
+        })
+        .from(messages)
+        .where(eq(messages.conversationId, conversations.id))
+        .orderBy(desc(messages.createdAt))
+        .limit(1)
+        .as("last_message");
+
+      const firstUserMessage = db
+        .select({ content: messages.content })
+        .from(messages)
+        .where(
+          and(
+            eq(messages.conversationId, conversations.id),
+            eq(messages.role, "user"),
+          ),
+        )
+        .orderBy(messages.createdAt)
+        .limit(1)
+        .as("first_user_message");
+
+      const unread = db
+        .select({ count: sql<number>`count(*)::int`.as("count") })
+        .from(messages)
+        .where(
+          and(
+            eq(messages.conversationId, conversations.id),
+            ne(messages.sender, "owner"),
+            gt(messages.createdAt, conversations.ownerSeenAt),
+          ),
+        )
+        .as("unread");
+
       const rows = await db
         .select({
           conversation: conversations,
@@ -724,79 +816,24 @@ export function createChatService(deps: { db: Database }) {
           endUserName: endUsers.name,
           endUserEmail: endUsers.email,
           endUserExternalId: endUsers.externalId,
+          lastMessageContent: lastMessage.content,
+          lastMessageSender: lastMessage.sender,
+          lastMessageCreatedAt: lastMessage.createdAt,
+          firstUserMessageContent: firstUserMessage.content,
+          unreadCount: unread.count,
         })
         .from(conversations)
         .innerJoin(agents, eq(conversations.agentId, agents.id))
         .innerJoin(domains, eq(agents.domainId, domains.id))
         .leftJoin(endUsers, eq(conversations.endUserId, endUsers.id))
+        .leftJoinLateral(lastMessage, sql`true`)
+        .leftJoinLateral(firstUserMessage, sql`true`)
+        .leftJoinLateral(unread, sql`true`)
         .where(and(...filters))
         .orderBy(desc(conversations.updatedAt))
         .limit(limit);
 
-      const ids = rows.map((row) => row.conversation.id);
-      let allMessages: typeof messages.$inferSelect[] = [];
-      if (ids.length > 0) {
-        allMessages = await db
-          .select()
-          .from(messages)
-          .where(inArray(messages.conversationId, ids))
-          .orderBy(messages.createdAt);
-      }
-      const byConversation = new Map<string, typeof allMessages>();
-      for (const message of allMessages) {
-        const list = byConversation.get(message.conversationId) ?? [];
-        list.push(message);
-        byConversation.set(message.conversationId, list);
-      }
-
-      return rows.map(
-        ({
-          conversation,
-          agentName,
-          domainSlug,
-          domainName,
-          endUserName,
-          endUserEmail,
-          endUserExternalId,
-        }) => {
-          const msgs = byConversation.get(conversation.id) ?? [];
-          const last = msgs[msgs.length - 1] ?? null;
-          const unread = msgs.filter(
-            (message) =>
-              message.sender !== "owner" &&
-              message.createdAt.getTime() > conversation.ownerSeenAt.getTime(),
-          ).length;
-
-          // Derive title from the first user message (truncated to 60 chars)
-          const firstUserMsg = msgs.find((message) => message.role === "user");
-          const derivedTitle =
-            conversation.title ??
-            (firstUserMsg
-              ? firstUserMsg.content.length > 60
-                ? firstUserMsg.content.slice(0, 60) + "…"
-                : firstUserMsg.content
-              : null);
-
-          return {
-            ...conversation,
-            title: derivedTitle,
-            agentName,
-            domainSlug,
-            domainName,
-            endUserName,
-            endUserEmail,
-            endUserExternalId,
-            lastMessage: last
-              ? {
-                  content: last.content,
-                  sender: last.sender,
-                  createdAt: last.createdAt,
-                }
-              : null,
-            unread,
-          };
-        },
-      );
+      return rows.map(mapConversationListRow);
     },
 
     /** Messages created after `since`, optionally restricted to a sender. */
