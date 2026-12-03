@@ -1,4 +1,4 @@
-import { and, count, desc, eq, gte, inArray, sql } from "drizzle-orm";
+import { and, count, desc, eq, gte, inArray } from "drizzle-orm";
 
 import type { Database } from "@repo/database";
 import {
@@ -303,7 +303,7 @@ export function systemPromptFor(
 }
 
 /** SSE delta stream constants. */
-const DELTA_INTERVAL_MS = 500;
+const DELTA_INTERVAL_MS = 1000;
 const DELTA_MAX_WAIT_MS = 8000;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -336,9 +336,11 @@ export function buildDeltaStream(
       let cursor = since;
       try {
         for (;;) {
+          // Ask from the advanced cursor, not the original `since`, so each
+          // poll only reads messages that arrived after the previous one.
           const rows = (await listMessagesSince(
             conversationId,
-            since,
+            cursor,
             senderFilter,
           )) as Array<{ id?: string; createdAt?: Date }>;
 
@@ -1043,6 +1045,8 @@ export function createChatService(deps: { db: Database }) {
 
     /**
      * SSE delta stream: waits for new messages after `since` and pushes them.
+     * The caller has already authorized the conversation, so polling must not
+     * re-check it on every tick.
      */
     streamDelta: (
       conversationId: string,
@@ -1050,15 +1054,24 @@ export function createChatService(deps: { db: Database }) {
       senderFilter: "owner" | undefined,
     ) => {
       return buildDeltaStream(
-        (conversationId, since, sender) => requireConversation(conversationId).then(() =>
-          db.select().from(messages)
-            .where(and(
-              eq(messages.conversationId, conversationId),
-              gte(messages.createdAt, since),
-              sender ? eq(messages.sender, sender) : sql`true`,
-            ))
-            .orderBy(messages.createdAt)
-        ),
+        (conversationId, cursor, sender) =>
+          db
+            .select({
+              id: messages.id,
+              role: messages.role,
+              sender: messages.sender,
+              content: messages.content,
+              createdAt: messages.createdAt,
+            })
+            .from(messages)
+            .where(
+              and(
+                eq(messages.conversationId, conversationId),
+                gte(messages.createdAt, cursor),
+                sender ? eq(messages.sender, sender) : undefined,
+              ),
+            )
+            .orderBy(messages.createdAt),
         conversationId,
         since,
         senderFilter,

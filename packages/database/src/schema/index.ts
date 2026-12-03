@@ -217,6 +217,10 @@ export const messages = pgTable(
   },
   (table) => [
     index("messages_conversation_id_idx").on(table.conversationId),
+    index("messages_conversation_created_idx").on(
+      table.conversationId,
+      table.createdAt,
+    ),
     index("messages_role_idx").on(table.role),
   ],
 );

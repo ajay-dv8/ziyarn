@@ -255,6 +255,59 @@ describe("buildDeltaStream", () => {
     expect(body).not.toContain('"serverTime"');
   });
 
+  it("polls from the advanced cursor instead of the original since", async () => {
+    const since = new Date("2026-01-01T00:00:00.000Z");
+    const firstMessageAt = new Date("2026-01-01T00:00:05.000Z");
+    const cursors: Date[] = [];
+
+    const response = buildDeltaStream(
+      async (_id, cursor) => {
+        cursors.push(cursor);
+        return cursors.length === 1
+          ? [{ id: "message-1", createdAt: firstMessageAt }]
+          : [];
+      },
+      "conversation-1",
+      since,
+      "owner",
+      { maxWaitMs: 20, intervalMs: 1 },
+    );
+
+    await response.text();
+
+    expect(cursors[0]).toEqual(since);
+    expect(cursors[1]).toEqual(firstMessageAt);
+  });
+
+  it("delivers a new message that shares the cursor timestamp", async () => {
+    const since = new Date("2026-01-01T00:00:00.000Z");
+    const sharedAt = new Date("2026-01-01T00:00:05.000Z");
+    let calls = 0;
+
+    const response = buildDeltaStream(
+      async () => {
+        calls += 1;
+        if (calls === 1) return [{ id: "message-1", createdAt: sharedAt }];
+        if (calls === 2) {
+          return [
+            { id: "message-1", createdAt: sharedAt },
+            { id: "message-2", createdAt: sharedAt },
+          ];
+        }
+        return [];
+      },
+      "conversation-1",
+      since,
+      "owner",
+      { maxWaitMs: 20, intervalMs: 1 },
+    );
+
+    const body = await response.text();
+
+    expect((body.match(/"id":"message-1"/g) ?? [])).toHaveLength(1);
+    expect((body.match(/"id":"message-2"/g) ?? [])).toHaveLength(1);
+  });
+
   it("does not resend a message on later polls", async () => {
     let calls = 0;
     const response = buildDeltaStream(
