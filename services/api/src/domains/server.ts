@@ -1,8 +1,9 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 
-import { count, eq } from "drizzle-orm";
+import { and, count, eq } from "drizzle-orm";
 
 import type { Database } from "@repo/database";
+import { endUsers } from "@repo/database/schema";
 import { domains, type Domain } from "@repo/database/schema/domains";
 import {
   workspaces,
@@ -24,6 +25,7 @@ import { generateIdentityKey } from "@repo/api/identity/token";
 import {
   createDomainSchema,
   domainIdSchema,
+  endUserIdSchema,
   updateDomainSchema,
   type CreateDomainInput,
   type UpdateDomainInput,
@@ -79,6 +81,9 @@ const forbiddenMutation = () =>
 
 const notFound = () =>
   new DomainServiceError(404, "NOT_FOUND", "Domain not found");
+
+const endUserNotFound = () =>
+  new DomainServiceError(404, "NOT_FOUND", "End user not found");
 
 const conflict = (field: string) =>
   new DomainServiceError(
@@ -540,6 +545,76 @@ export function createDomainsService(deps: {
         prefix: generated.prefix,
         keyCreatedAt: now.toISOString(),
       };
+    },
+
+    /**
+     * Hard-deletes one end user. Conversations and messages cascade, so this
+     * is the full erasure path for a customer deletion request. Owner/admin
+     * only: it is destructive and cannot be undone.
+     */
+    deleteEndUser: async (
+      domainId: string,
+      rawEndUserId: string,
+      headers: Headers,
+    ) => {
+      const { workspaceRole } = await requireDomainAccess(domainId, headers);
+      requireIdentityManager(workspaceRole);
+
+      const parsed = endUserIdSchema.safeParse(rawEndUserId);
+      if (!parsed.success) {
+        throw new DomainServiceError(400, "INVALID_INPUT", "Invalid end user id");
+      }
+
+      const [deleted] = await db
+        .delete(endUsers)
+        .where(
+          and(
+            eq(endUsers.id, parsed.data),
+            eq(endUsers.domainId, domainId),
+          ),
+        )
+        .returning({ id: endUsers.id });
+
+      if (!deleted) throw endUserNotFound();
+      return { deleted: true as const };
+    },
+
+    /**
+     * Removes the identity fields but keeps the transcript. Use this when the
+     * conversation history still has business value; use `deleteEndUser` for
+     * full erasure. The external id is replaced so the host can create a new
+     * identity with the old value without inheriting this history.
+     */
+    anonymiseEndUser: async (
+      domainId: string,
+      rawEndUserId: string,
+      headers: Headers,
+    ) => {
+      const { workspaceRole } = await requireDomainAccess(domainId, headers);
+      requireIdentityManager(workspaceRole);
+
+      const parsed = endUserIdSchema.safeParse(rawEndUserId);
+      if (!parsed.success) {
+        throw new DomainServiceError(400, "INVALID_INPUT", "Invalid end user id");
+      }
+
+      const [updated] = await db
+        .update(endUsers)
+        .set({
+          email: null,
+          name: null,
+          externalId: `anon_${randomUUID()}`,
+        })
+        .where(
+          and(
+            eq(endUsers.id, parsed.data),
+            eq(endUsers.domainId, domainId),
+          ),
+        )
+        .returning({ id: endUsers.id });
+
+      if (!updated) throw endUserNotFound();
+      return { anonymised: true as const };
     },
 
     /**

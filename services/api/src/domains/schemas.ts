@@ -70,6 +70,8 @@ export const domainIdSchema = z.object({
   id: z.string().uuid("Invalid domain id"),
 });
 
+export const endUserIdSchema = z.string().uuid("Invalid end user id");
+
 export const domainLogoUrlSchema = z
   .string()
   .trim()

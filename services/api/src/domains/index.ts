@@ -11,6 +11,7 @@ export {
   domainIdSchema,
   domainNameSchema,
   domainSlugSchema,
+  endUserIdSchema,
   updateDomainSchema,
   chatTriggerEnum,
   widgetVariantEnum,
