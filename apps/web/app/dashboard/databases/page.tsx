@@ -15,7 +15,7 @@ import { DomainTabs } from "@/components/domains/domain-tabs";
 import { APP_ROUTES } from "@/constants/routes";
 import { agentsService } from "@/services/agents-service";
 import { authService } from "@/services/auth-service";
-import { domainsService } from "@/services/domains-service";
+import { listDomainsForDashboard } from "@/services/dashboard-data";
 
 export const metadata: Metadata = {
   title: "Databases",
@@ -44,7 +44,7 @@ export default async function DatabasesPage({
     return null;
   }
 
-  const domains = await domainsService.listDomains(requestHeaders);
+  const domains = await listDomainsForDashboard(requestHeaders);
   const { domainId, agentId } = await searchParams;
   const selectedDomain =
     domains.find((domain) => domain.id === domainId) ?? domains[0];

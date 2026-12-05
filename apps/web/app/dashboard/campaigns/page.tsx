@@ -18,7 +18,7 @@ import { SendCampaignButton } from "@/components/dashboard/send-campaign-button"
 import { getActiveWorkspaceAccess } from "@/lib/workspace-access";
 import { authService } from "@/services/auth-service";
 import { emailService } from "@/services/email-service";
-import { workspaceService } from "@/services/workspace-service";
+import { getActiveWorkspacePlanForDashboard } from "@/services/dashboard-data";
 
 export const metadata: Metadata = {
   title: "Campaigns",
@@ -36,7 +36,7 @@ export default async function CampaignsPage() {
   const [campaigns, emailsThisMonth, plan] = await Promise.all([
     workspaceId ? emailService.listCampaigns(workspaceId) : [],
     workspaceId ? emailService.emailsSentThisMonth(workspaceId) : 0,
-    workspaceService.getActiveWorkspacePlan(requestHeaders),
+    getActiveWorkspacePlanForDashboard(requestHeaders),
   ]);
   const { emailsPerMonth } = getPlanLimits(plan);
 

@@ -6,7 +6,10 @@ import { inviteUrl, type WorkspaceRole } from "@repo/api/workspaces";
 
 import { TeamPage } from "@/components/team/team-page";
 import { authService } from "@/services/auth-service";
-import { domainsService } from "@/services/domains-service";
+import {
+  listDomainsForDashboard,
+  listWorkspacesForDashboard,
+} from "@/services/dashboard-data";
 import { workspaceService } from "@/services/workspace-service";
 
 export const metadata: Metadata = {
@@ -37,8 +40,8 @@ export default async function TeamDashboardPage({
   const [{ workspace: requestedWorkspaceId }, ownedDomains, memberships] =
     await Promise.all([
       searchParams,
-      domainsService.listDomains(requestHeaders),
-      workspaceService.listWorkspaces(requestHeaders),
+      listDomainsForDashboard(requestHeaders),
+      listWorkspacesForDashboard(requestHeaders),
     ]);
 
   // A user's plan comes from their domains; team limits follow it.

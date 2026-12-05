@@ -14,7 +14,7 @@ import {
 import { SeriesBars, StatusBars } from "@/components/dashboard/analytics-charts";
 import { APP_ROUTES } from "@/constants/routes";
 import { authService } from "@/services/auth-service";
-import { domainsService } from "@/services/domains-service";
+import { listDomainsForDashboard } from "@/services/dashboard-data";
 import { analyticsService } from "@/services/analytics-service";
 
 export const metadata: Metadata = {
@@ -59,7 +59,7 @@ export default async function AnalyticsPage({
     return null;
   }
 
-  const domains = await domainsService.listDomains(requestHeaders);
+  const domains = await listDomainsForDashboard(requestHeaders);
   const { domainId, range: rangeParam } = await searchParams;
   const range = (RANGES as readonly string[]).includes(rangeParam ?? "")
     ? (rangeParam as (typeof RANGES)[number])

@@ -10,7 +10,7 @@ import { BackfillCustomersButton } from "@/components/dashboard/backfill-custome
 import { SyncDatabaseButton } from "@/components/dashboard/sync-database-button";
 import { APP_ROUTES } from "@/constants/routes";
 import { authService } from "@/services/auth-service";
-import { domainsService } from "@/services/domains-service";
+import { listDomainsForDashboard } from "@/services/dashboard-data";
 import { customersService } from "@/services/customers-service";
 import type { CustomerSource } from "@repo/api/customers/schemas";
 import { getBusinessTypeConfig } from "@repo/api/domains/business-types";
@@ -40,7 +40,7 @@ export default async function CustomersPage({
     return null;
   }
 
-  const domains = await domainsService.listDomains(requestHeaders);
+  const domains = await listDomainsForDashboard(requestHeaders);
   const { domainId, source, q } = await searchParams;
   const selectedDomain =
     domains.find((domain) => domain.id === domainId) ?? domains[0];

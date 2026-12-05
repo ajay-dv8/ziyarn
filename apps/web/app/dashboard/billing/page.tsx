@@ -20,7 +20,7 @@ import { UpgradeButton } from "@/components/dashboard/upgrade-button";
 import { getActiveWorkspaceAccess } from "@/lib/workspace-access";
 import { authService } from "@/services/auth-service";
 import { billingService } from "@/services/billing-service";
-import { workspaceService } from "@/services/workspace-service";
+import { getActiveWorkspacePlanForDashboard } from "@/services/dashboard-data";
 
 export const metadata: Metadata = {
   title: "Billing",
@@ -48,7 +48,7 @@ export default async function BillingPage() {
     return null;
   }
   const access = await getActiveWorkspaceAccess(requestHeaders);
-  const plan = await workspaceService.getActiveWorkspacePlan(requestHeaders);
+  const plan = await getActiveWorkspacePlanForDashboard(requestHeaders);
   const limits = getPlanLimits(plan);
   const canManageBilling = access.ok && access.role === "owner";
   const subscription = canManageBilling

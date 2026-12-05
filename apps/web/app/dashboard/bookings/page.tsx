@@ -5,7 +5,7 @@ import { getBusinessTypeConfig } from "@repo/api/domains/business-types";
 
 import { BookingsClient } from "@/components/dashboard/bookings-client";
 import { authService } from "@/services/auth-service";
-import { domainsService } from "@/services/domains-service";
+import { listDomainsForDashboard } from "@/services/dashboard-data";
 import { portalService } from "@/services/portal-service";
 
 export const metadata: Metadata = {
@@ -21,7 +21,7 @@ export default async function BookingsPage({
   const session = await authService.getSession(requestHeaders);
   if (!session) return null;
 
-  const domains = await domainsService.listDomains(requestHeaders);
+  const domains = await listDomainsForDashboard(requestHeaders);
   const { domainId } = await searchParams;
   const selectedDomain =
     domains.find((domain) => domain.id === domainId) ?? domains[0] ?? null;

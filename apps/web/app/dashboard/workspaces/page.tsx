@@ -10,7 +10,7 @@ import {
 
 import { CreateWorkspaceButton } from "@/components/workspaces/create-workspace-button";
 import { APP_ROUTES } from "@/constants/routes";
-import { workspaceService } from "@/services/workspace-service";
+import { listWorkspacesForDashboard } from "@/services/dashboard-data";
 
 export const metadata: Metadata = {
   title: "Workspaces",
@@ -18,7 +18,7 @@ export const metadata: Metadata = {
 
 export default async function WorkspacesPage() {
   const requestHeaders = await headers();
-  const workspaces = await workspaceService.listWorkspaces(requestHeaders);
+  const workspaces = await listWorkspacesForDashboard(requestHeaders);
 
   return (
     <div className="space-y-8">

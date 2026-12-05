@@ -20,7 +20,7 @@ import type { KnowledgeDocumentRow } from "@/components/dashboard/crawled-pages-
 import { API_ROUTES, APP_ROUTES } from "@/constants/routes";
 import { authService } from "@/services/auth-service";
 import { agentsService } from "@/services/agents-service";
-import { domainsService } from "@/services/domains-service";
+import { listDomainsForDashboard } from "@/services/dashboard-data";
 import { readKnowledgeService } from "@/services/knowledge-service";
 
 export const metadata: Metadata = {
@@ -88,7 +88,7 @@ export default async function KnowledgePage({
     return null;
   }
 
-  const domains = await domainsService.listDomains(requestHeaders);
+  const domains = await listDomainsForDashboard(requestHeaders);
   const { domainId, agentId } = await searchParams;
   const selectedDomain =
     domains.find((domain) => domain.id === domainId) ?? domains[0];

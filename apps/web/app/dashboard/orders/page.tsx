@@ -8,7 +8,7 @@ import { OrdersTable } from "@/components/dashboard/orders-table";
 import { SyncDatabaseOrdersButton } from "@/components/dashboard/sync-database-orders-button";
 import { APP_ROUTES } from "@/constants/routes";
 import { authService } from "@/services/auth-service";
-import { domainsService } from "@/services/domains-service";
+import { listDomainsForDashboard } from "@/services/dashboard-data";
 import { ordersService } from "@/services/orders-service";
 import { getBusinessTypeConfig } from "@repo/api/domains/business-types";
 
@@ -36,7 +36,7 @@ export default async function OrdersPage({
     return null;
   }
 
-  const domains = await domainsService.listDomains(requestHeaders);
+  const domains = await listDomainsForDashboard(requestHeaders);
   const { domainId, source, q } = await searchParams;
   const selectedDomain =
     domains.find((domain) => domain.id === domainId) ?? domains[0];

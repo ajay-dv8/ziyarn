@@ -9,7 +9,7 @@ import { ConversationsPage } from "@/components/conversations/conversations-page
 import { APP_ROUTES } from "@/constants/routes";
 import { authService } from "@/services/auth-service";
 import { chatService } from "@/services/chat-service";
-import { domainsService } from "@/services/domains-service";
+import { listDomainsForDashboard } from "@/services/dashboard-data";
 import { workspaceService } from "@/services/workspace-service";
 
 export const metadata: Metadata = {
@@ -27,7 +27,7 @@ export default async function Conversations({
   if (!session?.user) redirect(APP_ROUTES.SIGN_IN);
 
   const [domains, workspaceId] = await Promise.all([
-    domainsService.listDomains(requestHeaders),
+    listDomainsForDashboard(requestHeaders),
     workspaceService.getActiveWorkspaceId(requestHeaders),
   ]);
 
