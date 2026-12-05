@@ -112,61 +112,185 @@ export function createAnalyticsService(deps: {
       const from = new Date(Date.now() - days * 86_400_000);
       const buckets = buildDayBuckets(from);
 
-      const conversationRows = await db
-        .select({
-          day: sql<string>`to_char(${conversations.createdAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD')`,
-          count: sql<number>`count(*)::int`,
-        })
-        .from(conversations)
-        .innerJoin(agents, eq(conversations.agentId, agents.id))
-        .where(
-          and(
-            eq(agents.domainId, body.domainId),
-            gte(conversations.createdAt, from),
+      // Independent reads: one round trip instead of ten sequential ones.
+      const [
+        conversationRows,
+        leadRows,
+        bookingRows,
+        paymentRows,
+        bookingStatusRows,
+        bookingsByStatusRows,
+        conversationStatusRows,
+        paymentStatusRows,
+        topProductRows,
+        campaignRows,
+      ] = await Promise.all([
+        db
+          .select({
+            day: sql<string>`to_char(${conversations.createdAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD')`,
+            count: sql<number>`count(*)::int`,
+          })
+          .from(conversations)
+          .innerJoin(agents, eq(conversations.agentId, agents.id))
+          .where(
+            and(
+              eq(agents.domainId, body.domainId),
+              gte(conversations.createdAt, from),
+            ),
+          )
+          .groupBy(sql`1`),
+
+        db
+          .select({
+            day: sql<string>`to_char(${leads.createdAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD')`,
+            count: sql<number>`count(*)::int`,
+          })
+          .from(leads)
+          .innerJoin(conversations, eq(leads.conversationId, conversations.id))
+          .innerJoin(agents, eq(conversations.agentId, agents.id))
+          .where(
+            and(
+              eq(agents.domainId, body.domainId),
+              gte(leads.createdAt, from),
+            ),
+          )
+          .groupBy(sql`1`),
+
+        db
+          .select({
+            day: sql<string>`to_char(${bookings.createdAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD')`,
+            count: sql<number>`count(*)::int`,
+          })
+          .from(bookings)
+          .where(
+            and(
+              eq(bookings.domainId, body.domainId),
+              gte(bookings.createdAt, from),
+            ),
+          )
+          .groupBy(sql`1`),
+
+        db
+          .select({
+            day: sql<string>`to_char(${payments.createdAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD')`,
+            currency: payments.currency,
+            count: sql<number>`count(*)::int`,
+            paidCount: sql<number>`count(*) FILTER (WHERE ${payments.status} = 'paid')::int`,
+            revenueMinor: sql<number>`coalesce(sum(${payments.amountMinor}) FILTER (WHERE ${payments.status} = 'paid'), 0)::int`,
+          })
+          .from(payments)
+          .where(
+            and(
+              eq(payments.domainId, body.domainId),
+              gte(payments.createdAt, from),
+            ),
+          )
+          .groupBy(sql`1`, payments.currency),
+
+        db
+          .select({
+            total: sql<number>`count(*)::int`,
+            confirmed: sql<number>`count(*) FILTER (WHERE ${bookings.status} = 'confirmed')::int`,
+          })
+          .from(bookings)
+          .where(
+            and(
+              eq(bookings.domainId, body.domainId),
+              gte(bookings.createdAt, from),
+            ),
           ),
-        )
-        .groupBy(sql`1`);
 
-      const leadRows = await db
-        .select({
-          day: sql<string>`to_char(${leads.createdAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD')`,
-          count: sql<number>`count(*)::int`,
-        })
-        .from(leads)
-        .innerJoin(conversations, eq(leads.conversationId, conversations.id))
-        .innerJoin(agents, eq(conversations.agentId, agents.id))
-        .where(
-          and(
-            eq(agents.domainId, body.domainId),
-            gte(leads.createdAt, from),
-          ),
-        )
-        .groupBy(sql`1`);
+        db
+          .select({
+            label: bookings.status,
+            count: sql<number>`count(*)::int`,
+          })
+          .from(bookings)
+          .where(
+            and(
+              eq(bookings.domainId, body.domainId),
+              gte(bookings.createdAt, from),
+            ),
+          )
+          .groupBy(bookings.status)
+          .orderBy(sql`count(*) DESC`),
 
-      const bookingRows = await db
-        .select({
-          day: sql<string>`to_char(${bookings.createdAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD')`,
-          count: sql<number>`count(*)::int`,
-        })
-        .from(bookings)
-        .where(
-          and(eq(bookings.domainId, body.domainId), gte(bookings.createdAt, from)),
-        )
-        .groupBy(sql`1`);
+        db
+          .select({
+            label: conversations.status,
+            count: sql<number>`count(*)::int`,
+          })
+          .from(conversations)
+          .innerJoin(agents, eq(conversations.agentId, agents.id))
+          .where(
+            and(
+              eq(agents.domainId, body.domainId),
+              gte(conversations.createdAt, from),
+            ),
+          )
+          .groupBy(conversations.status)
+          .orderBy(sql`count(*) DESC`),
 
-      const paymentRows = await db
-        .select({
-          day: sql<string>`to_char(${payments.createdAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD')`,
-          currency: payments.currency,
-          count: sql<number>`count(*)::int`,
-          paidCount: sql<number>`count(*) FILTER (WHERE ${payments.status} = 'paid')::int`,
-          revenueMinor: sql<number>`coalesce(sum(${payments.amountMinor}) FILTER (WHERE ${payments.status} = 'paid'), 0)::int`,
-        })
-        .from(payments)
-        .where(
-          and(eq(payments.domainId, body.domainId), gte(payments.createdAt, from)),
-        )
-        .groupBy(sql`1`, payments.currency);
+        db
+          .select({
+            label: payments.status,
+            count: sql<number>`count(*)::int`,
+            revenueMinor: sql<number>`coalesce(sum(${payments.amountMinor}) FILTER (WHERE ${payments.status} = 'paid'), 0)::int`,
+            currency: payments.currency,
+          })
+          .from(payments)
+          .where(
+            and(
+              eq(payments.domainId, body.domainId),
+              gte(payments.createdAt, from),
+            ),
+          )
+          .groupBy(payments.status, payments.currency)
+          .orderBy(sql`count(*) DESC`),
+
+        db
+          .select({
+            productId: payments.productId,
+            name: products.name,
+            paidCount: sql<number>`count(*)::int`,
+            currency: payments.currency,
+            revenueMinor: sql<number>`coalesce(sum(${payments.amountMinor}) FILTER (WHERE ${payments.status} = 'paid'), 0)::int`,
+          })
+          .from(payments)
+          .innerJoin(products, eq(payments.productId, products.id))
+          .where(
+            and(
+              eq(payments.domainId, body.domainId),
+              gte(payments.createdAt, from),
+              eq(payments.status, "paid"),
+            ),
+          )
+          .groupBy(payments.productId, products.name, payments.currency)
+          .orderBy(sql`count(*) DESC`)
+          .limit(5),
+
+        db
+          .select({
+            id: campaigns.id,
+            name: campaigns.name,
+            status: campaigns.status,
+            sent: campaigns.sentCount,
+            delivered: campaigns.deliveredCount,
+            failed: campaigns.failedCount,
+            unsubscribed: campaigns.unsubscribedCount,
+            createdAt: campaigns.createdAt,
+          })
+          .from(campaigns)
+          .where(
+            and(
+              eq(campaigns.workspaceId, workspaceId),
+              gte(campaigns.createdAt, from),
+            ),
+          )
+          .orderBy(sql`${campaigns.createdAt} DESC`)
+          .limit(10),
+      ]);
+      const [bookingStatuses] = bookingStatusRows;
 
       const conversationsByDay = mergeCounts(
         buckets,
@@ -212,79 +336,6 @@ export function createAnalyticsService(deps: {
         };
       });
 
-      const [bookingStatuses] = await db
-        .select({
-          total: sql<number>`count(*)::int`,
-          confirmed: sql<number>`count(*) FILTER (WHERE ${bookings.status} = 'confirmed')::int`,
-        })
-        .from(bookings)
-        .where(
-          and(eq(bookings.domainId, body.domainId), gte(bookings.createdAt, from)),
-        );
-
-      const bookingsByStatusRows = await db
-        .select({
-          label: bookings.status,
-          count: sql<number>`count(*)::int`,
-        })
-        .from(bookings)
-        .where(
-          and(eq(bookings.domainId, body.domainId), gte(bookings.createdAt, from)),
-        )
-        .groupBy(bookings.status)
-        .orderBy(sql`count(*) DESC`);
-
-      const conversationStatusRows = await db
-        .select({
-          label: conversations.status,
-          count: sql<number>`count(*)::int`,
-        })
-        .from(conversations)
-        .innerJoin(agents, eq(conversations.agentId, agents.id))
-        .where(
-          and(
-            eq(agents.domainId, body.domainId),
-            gte(conversations.createdAt, from),
-          ),
-        )
-        .groupBy(conversations.status)
-        .orderBy(sql`count(*) DESC`);
-
-      const paymentStatusRows = await db
-        .select({
-          label: payments.status,
-          count: sql<number>`count(*)::int`,
-          revenueMinor: sql<number>`coalesce(sum(${payments.amountMinor}) FILTER (WHERE ${payments.status} = 'paid'), 0)::int`,
-          currency: payments.currency,
-        })
-        .from(payments)
-        .where(
-          and(eq(payments.domainId, body.domainId), gte(payments.createdAt, from)),
-        )
-        .groupBy(payments.status, payments.currency)
-        .orderBy(sql`count(*) DESC`);
-
-      const topProductRows = await db
-        .select({
-          productId: payments.productId,
-          name: products.name,
-          paidCount: sql<number>`count(*)::int`,
-          currency: payments.currency,
-          revenueMinor: sql<number>`coalesce(sum(${payments.amountMinor}) FILTER (WHERE ${payments.status} = 'paid'), 0)::int`,
-        })
-        .from(payments)
-        .innerJoin(products, eq(payments.productId, products.id))
-        .where(
-          and(
-            eq(payments.domainId, body.domainId),
-            gte(payments.createdAt, from),
-            eq(payments.status, "paid"),
-          ),
-        )
-        .groupBy(payments.productId, products.name, payments.currency)
-        .orderBy(sql`count(*) DESC`)
-        .limit(5);
-
       const topProducts: TopProduct[] = Object.values(
         topProductRows.reduce<Record<string, TopProduct>>((acc, row) => {
           const key = row.productId ?? row.name;
@@ -303,27 +354,6 @@ export function createAnalyticsService(deps: {
           return acc;
         }, {}),
       );
-
-      const campaignRows = await db
-        .select({
-          id: campaigns.id,
-          name: campaigns.name,
-          status: campaigns.status,
-          sent: campaigns.sentCount,
-          delivered: campaigns.deliveredCount,
-          failed: campaigns.failedCount,
-          unsubscribed: campaigns.unsubscribedCount,
-          createdAt: campaigns.createdAt,
-        })
-        .from(campaigns)
-        .where(
-          and(
-            eq(campaigns.workspaceId, workspaceId),
-            gte(campaigns.createdAt, from),
-          ),
-        )
-        .orderBy(sql`${campaigns.createdAt} DESC`)
-        .limit(10);
 
       const totalRevenueByCurrency: Record<string, number> = {};
       for (const row of paymentStatusRows) {
