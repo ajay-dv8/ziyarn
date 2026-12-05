@@ -35,9 +35,11 @@ export default async function SettingsPage() {
     redirect(APP_ROUTES.SIGN_IN);
   }
 
-  const settings = await settingsService.getSettings(requestHeaders);
-  const aiConfig = await aiConfigService.getWorkspaceConfig(requestHeaders);
-  const subscription = await billingService.getSubscription(session.user.id);
+  const [settings, aiConfig, subscription] = await Promise.all([
+    settingsService.getSettings(requestHeaders),
+    aiConfigService.getWorkspaceConfig(requestHeaders),
+    billingService.getSubscription(session.user.id),
+  ]);
   const subscriptionNeedsAction =
     subscription !== null &&
     ["active", "trialing", "past_due"].includes(subscription.status);
