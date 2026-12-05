@@ -395,6 +395,48 @@ describe("identified chat history", () => {
     expect(response.status).toBe(404);
   });
 
+  it("does not let an anonymous caller stream an identified conversation", async () => {
+    const service = createService({
+      getConversationForDomain: vi.fn(async () => conversation()),
+    });
+
+    const response = await handleChatHistory(
+      service,
+      chatRequest(
+        `/api/chat?conversationId=${CONVERSATION_ID}&stream=1`,
+      ),
+      { authService, logger },
+    );
+
+    expect(response.status).toBe(404);
+    expect(service.streamDelta).not.toHaveBeenCalled();
+  });
+
+  it("streams only the signed-in customer's own conversation", async () => {
+    const service = createService();
+
+    const response = await handleChatHistory(
+      service,
+      chatRequest(
+        `/api/chat?conversationId=${CONVERSATION_ID}&stream=1&since=2026-01-01T00:00:00.000Z`,
+        { token: pass() },
+      ),
+      { authService, logger },
+    );
+
+    expect(response.status).toBe(200);
+    expect(service.getConversationForEndUser).toHaveBeenCalledWith(
+      CONVERSATION_ID,
+      DOMAIN_ID,
+      END_USER_ID,
+    );
+    expect(service.streamDelta).toHaveBeenCalledWith(
+      CONVERSATION_ID,
+      expect.any(Date),
+      "owner",
+    );
+  });
+
   it("keeps anonymous history working", async () => {
     const service = createService({
       listMessages: vi.fn(async () => [{ id: "message-1" }]),
