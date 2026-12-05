@@ -39,8 +39,19 @@ export const listProductsSchema = z.object({
   domainId: z.string().uuid(),
 });
 
+/** One bulk request for delete/activate/deactivate, capped and deduped. */
+export const productBulkSchema = z.object({
+  domainId: z.string().uuid(),
+  ids: z
+    .array(z.string().uuid())
+    .max(500)
+    .transform((ids) => [...new Set(ids)]),
+  action: z.enum(["delete", "activate", "deactivate"]),
+});
+
 export type CreateProductInput = z.infer<typeof createProductSchema>;
 export type UpdateProductInput = z.infer<typeof updateProductSchema>;
 export type ProductIdInput = z.infer<typeof productIdSchema>;
 export type ListProductsInput = z.infer<typeof listProductsSchema>;
+export type ProductBulkInput = z.infer<typeof productBulkSchema>;
 export type ProductCurrency = z.infer<typeof productCurrencySchema>;

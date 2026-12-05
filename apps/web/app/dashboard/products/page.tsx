@@ -14,7 +14,7 @@ import { SyncDatabaseProductsButton } from "@/components/dashboard/sync-database
 import { UpgradeButton } from "@/components/dashboard/upgrade-button";
 import { APP_ROUTES } from "@/constants/routes";
 import { authService } from "@/services/auth-service";
-import { domainsService } from "@/services/domains-service";
+import { listDomainsForDashboard } from "@/services/dashboard-data";
 import { productsService } from "@/services/products-service";
 import { settingsService } from "@/services/settings-service";
 import { getBusinessTypeConfig } from "@repo/api/domains/business-types";
@@ -42,7 +42,7 @@ export default async function ProductsPage({
     return null;
   }
 
-  const domains = await domainsService.listDomains(requestHeaders);
+  const domains = await listDomainsForDashboard(requestHeaders);
   const plan = domains.reduce<Plan>(
     (best, domain) => (PLAN_RANK[domain.plan] > PLAN_RANK[best] ? domain.plan : best),
     "free",
@@ -140,6 +140,7 @@ export default async function ProductsPage({
         </Card>
       ) : (
         <ProductsList
+          domainId={selected.id}
           products={domainProducts.map((product) => ({
             id: product.id,
             name: product.name,

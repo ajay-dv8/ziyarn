@@ -5,6 +5,7 @@ export type { ProductsService } from "@repo/api/products/server";
 export {
   createProductSchema,
   listProductsSchema,
+  productBulkSchema,
   productCurrencySchema,
   productIdSchema,
   updateProductSchema,
@@ -13,6 +14,7 @@ export {
 export type {
   CreateProductInput,
   ListProductsInput,
+  ProductBulkInput,
   ProductCurrency,
   ProductIdInput,
   UpdateProductInput,

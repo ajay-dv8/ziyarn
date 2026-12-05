@@ -1,4 +1,4 @@
-import { count, desc, eq } from "drizzle-orm";
+import { and, count, desc, eq, inArray } from "drizzle-orm";
 
 import type { Database } from "@repo/database";
 import type { Domain } from "@repo/database/schema/domains";
@@ -198,6 +198,49 @@ export function createProductsService(deps: {
         true,
       );
       await db.delete(products).where(eq(products.id, product.id));
+    },
+
+    /** Deletes selected products, scoped to the checked domain. */
+    async deleteMany(
+      input: { domainId: string; ids: string[] },
+      headers: Headers,
+    ): Promise<{ removed: number }> {
+      await requireDomainAccess(input.domainId, headers, true);
+      if (input.ids.length === 0) return { removed: 0 };
+
+      const deleted = await db
+        .delete(products)
+        .where(
+          and(
+            eq(products.domainId, input.domainId),
+            inArray(products.id, input.ids),
+          ),
+        )
+        .returning({ id: products.id });
+
+      return { removed: deleted.length };
+    },
+
+    /** Activates/deactivates selected products, scoped to the checked domain. */
+    async setActiveMany(
+      input: { domainId: string; ids: string[]; active: boolean },
+      headers: Headers,
+    ): Promise<{ updated: number }> {
+      await requireDomainAccess(input.domainId, headers, true);
+      if (input.ids.length === 0) return { updated: 0 };
+
+      const updated = await db
+        .update(products)
+        .set({ active: input.active, updatedAt: new Date() })
+        .where(
+          and(
+            eq(products.domainId, input.domainId),
+            inArray(products.id, input.ids),
+          ),
+        )
+        .returning({ id: products.id });
+
+      return { updated: updated.length };
     },
   };
 }
