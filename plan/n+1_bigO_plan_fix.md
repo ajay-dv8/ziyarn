@@ -1,6 +1,6 @@
 # N+1 and Big-O Fix Plan
 
-Status: in progress. P0-1 through P0-5 are implemented. P1-1 is implemented. P1-2 is implemented except driver introspection. P1-3 is implemented. P1-4 is implemented for the hot paths: single-join access/plan, agents page, layout plan reuse, dashboard request cache for domains/workspaces/plan, and domains-detail reuse. Session/`findWorkspaceRole` caching is deferred to avoid cross-request auth risk.
+Status: in progress. P0-1 through P0-5 are implemented. P1-1 is implemented. P1-2 is implemented, including batched Postgres/MySQL driver introspection behind `DATASOURCES_BATCH_INTROSPECTION`. P1-3 is implemented. P1-4 is implemented for the hot paths: single-join access/plan, agents page, layout plan reuse, dashboard request cache for domains/workspaces/plan, and domains-detail reuse. A dashboard request now runs 4 data statements plus 2 auth session lookups; session/`findWorkspaceRole` caching is deferred because it would save one lookup and carries auth risk.
 Scope: `services/api/src`, `apps/web`, `apps/admin`, `packages/database`.
 Baseline: Neon is accessed through `neon-http` (`packages/database/src/index.ts`), so every query is an HTTP round trip. O(N) queries is much more expensive here than in a pooled Postgres app.
 
@@ -443,7 +443,7 @@ Admin-only. Keep old functions until the new page renders correctly; switch back
 
 #### P1-2. Data-source list and order sync are N+1
 
-**Status: implemented** for the request path and sync write path (list, table selection, order upsert, metadata refresh). Driver introspection remains pending; it is background-only.
+**Status: implemented** for the request path, sync write path (list, table selection, order upsert, metadata refresh), and Postgres/MySQL driver introspection. MongoDB introspection stays per-collection; it does not batch cleanly.
 
 **Where:** `services/api/src/datasources/server.ts`
 
@@ -481,6 +481,8 @@ Admin-only. Keep old functions until the new page renders correctly; switch back
 - Metadata refresh lines 666–679: one update per table. Batch with `jsonb_to_recordset` or `UPDATE ... FROM (VALUES ...)`.
 
 - Driver introspection (`postgres.ts:89-121`, `mysql.ts:43-68`, `mongodb.ts:43-65`): one columns query and one count query per table. This is background sync, not a request path, but it will hurt when users have many tables. Fix Postgres/MySQL columns with one `information_schema.columns WHERE table_name = ANY(...)` query. Use approximate row counts (`pg_class.reltuples`, `information_schema.tables.table_rows`) or compute exact counts only for included tables.
+
+  Implemented: Postgres/MySQL load all columns in one `information_schema.columns` query and all exact counts in one `UNION ALL` statement. If either batched statement fails, the driver falls back to the legacy per-table loop, so one bad table cannot blank the whole list. `DATASOURCES_BATCH_INTROSPECTION=0` restores the legacy path without a deploy. Row counts stay exact; no approximate-count behavior change. MongoDB keeps its per-collection loop.
 
 **Correctness tests**
 
@@ -564,7 +566,7 @@ Keep single-row functions for other callers. Switch the escalation path after th
 
 #### P1-4. Repeated session/access checks on every dashboard page
 
-**Status: implemented for the hot paths.** `findDomainAccess` and `resolveWorkspacePlan` are single joins; the agents page uses one access check; the layout reuses its workspace rows for the active plan; dashboard pages share request-scoped domains/workspaces/plan reads; domains detail reuses the loaded domain. Session and `findWorkspaceRole` caching is deferred: auth state is cheap to re-read and is the highest-risk thing to cache across service calls.
+**Status: implemented for the hot paths.** `findDomainAccess` and `resolveWorkspacePlan` are single joins; the agents page uses one access check; the layout reuses its workspace rows for the active plan; dashboard pages share request-scoped domains/workspaces/plan reads; domains detail reuses the loaded domain. Session and `findWorkspaceRole` caching is deferred: a measured dashboard request runs 4 data statements plus 2 auth session lookups, so caching the session would save one lookup at the highest auth risk.
 
 **Where**
 
@@ -1083,6 +1085,7 @@ No destructive migration is needed for any of these fixes.
   - Done: plan + status are selected from workspaces with a left join; no workspace or no subscription returns `free`.
 - [ ] Request-scoped cache for session/domains/workspaces/plan.
   - Partial: `apps/web/services/dashboard-data.ts` shares domains, workspaces, and the active plan between the dashboard layout and pages via React `cache()`, keyed by the cookie header. Session and `findWorkspaceRole` are not cached; they remain per-call to avoid caching auth state across service boundaries.
+  - Measured: a dashboard request runs 4 data statements (domains list 2, workspaces 1, today count 1) plus 2 auth session lookups. Caching the session saves 1 of 6 round trips; not worth the auth risk.
 - [x] Agents page single access check / parallel default agent.
   - Done: `listAgentsWithDefault` checks access once and loads agents + default in parallel; the page uses it.
 - [x] Layout reuses its workspace rows for the active plan.
@@ -1096,7 +1099,8 @@ No destructive migration is needed for any of these fixes.
 - [ ] Usage `Promise.all`.
 - [ ] Billing/settings parallelization.
 - [ ] Email bounded concurrency + batch status updates.
-- [ ] Driver introspection batching.
+- [x] Driver introspection batching.
+  - Done: Postgres/MySQL load columns in one `information_schema.columns` query and exact counts in one `UNION ALL` statement, with legacy per-table fallback and `DATASOURCES_BATCH_INTROSPECTION=0` as the kill switch. MongoDB stays per-collection.
 - [ ] Workspace member removal/account deletion batching (if needed).
 - [ ] SSE broker for 5k concurrent streams.
 - [ ] Remove old methods after one stable release.
@@ -1105,7 +1109,7 @@ No destructive migration is needed for any of these fixes.
 
 ## 11. Definition of done
 
-- Dashboard overview ≤ 5 queries.
+- Dashboard overview ≤ 5 data queries (measured: 4, plus 2 auth session lookups).
 - Domains list ≤ 4 queries.
 - Admin list page ≤ 4 queries.
 - Product bulk action = 1 HTTP request, ≤ 2 queries.

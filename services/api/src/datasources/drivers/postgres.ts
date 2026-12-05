@@ -9,6 +9,42 @@ const isLocalHost = (host: string) =>
 
 const RETRY_DELAYS_MS = [500, 1500, 3000];
 
+const quoteIdent = (identifier: string): string => {
+  if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(identifier)) {
+    throw new Error(`Invalid table name: ${identifier}`);
+  }
+  return `"${identifier}"`;
+};
+
+const batchIntrospectionEnabled = () =>
+  process.env.DATASOURCES_BATCH_INTROSPECTION !== "0";
+
+/** One round trip for every table's exact count. */
+export function buildPostgresCountQuery(
+  tableNames: string[],
+): string | null {
+  if (tableNames.length === 0) return null;
+  return tableNames
+    .map(
+      (tableName) =>
+        `SELECT '${tableName}' AS table_name, count(*)::bigint AS n FROM ${quoteIdent(tableName)}`,
+    )
+    .join("\nUNION ALL\n");
+}
+
+/** Columns arrive ordered by table, then ordinal position. */
+export function groupColumnsByTable(
+  rows: { table_name: string; column_name: string; data_type: string }[],
+): Map<string, IntrospectedTable["columns"]> {
+  const byTable = new Map<string, IntrospectedTable["columns"]>();
+  for (const row of rows) {
+    const columns = byTable.get(row.table_name) ?? [];
+    columns.push({ name: row.column_name, type: row.data_type });
+    byTable.set(row.table_name, columns);
+  }
+  return byTable;
+}
+
 export async function createPostgresDriver(
   connection: PostgresConnection,
 ): Promise<DbDriver> {
@@ -68,16 +104,9 @@ export async function createPostgresDriver(
     throw new Error(describeError(lastError));
   };
 
-  const quoteIdent = (identifier: string): string => {
-    if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(identifier)) {
-      throw new Error(`Invalid table name: ${identifier}`);
-    }
-    return `"${identifier}"`;
-  };
-
   type Queryable = InstanceType<typeof Client>;
 
-  const introspectTables = async (
+  const introspectTablesLegacy = async (
     client: Queryable,
   ): Promise<IntrospectedTable[]> => {
     const tables = await client.query<{ table_name: string }>(
@@ -120,6 +149,59 @@ export async function createPostgresDriver(
       result.push({ name: tableName, columns, rowCount });
     }
     return result;
+  };
+
+  const introspectTablesBatched = async (
+    client: Queryable,
+  ): Promise<IntrospectedTable[]> => {
+    const tables = await client.query<{ table_name: string }>(
+      `SELECT table_name FROM information_schema.tables
+       WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
+       ORDER BY table_name`,
+    );
+    const tableNames = tables.rows.map((row) => row.table_name);
+    if (tableNames.length === 0) return [];
+
+    const columns = await client.query<{
+      table_name: string;
+      column_name: string;
+      data_type: string;
+    }>(
+      `SELECT table_name, column_name, data_type
+       FROM information_schema.columns
+       WHERE table_schema = 'public'
+       ORDER BY table_name, ordinal_position`,
+    );
+    const columnsByTable = groupColumnsByTable(columns.rows);
+
+    const countQuery = buildPostgresCountQuery(tableNames);
+    const counted = countQuery
+      ? await client.query<{ table_name: string; n: string }>(countQuery)
+      : { rows: [] as { table_name: string; n: string }[] };
+    const countByTable = new Map(
+      counted.rows.map((row) => [row.table_name, Number(row.n)]),
+    );
+
+    return tableNames.map((tableName) => ({
+      name: tableName,
+      columns: columnsByTable.get(tableName) ?? [],
+      rowCount: countByTable.get(tableName) ?? null,
+    }));
+  };
+
+  const introspectTables = async (
+    client: Queryable,
+  ): Promise<IntrospectedTable[]> => {
+    if (!batchIntrospectionEnabled()) {
+      return introspectTablesLegacy(client);
+    }
+    try {
+      return await introspectTablesBatched(client);
+    } catch {
+      // A batched query can fail as a whole where the legacy loop degraded
+      // per table; fall back rather than reporting no tables.
+      return introspectTablesLegacy(client);
+    }
   };
 
   return {
