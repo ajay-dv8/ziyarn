@@ -19,20 +19,28 @@ const domainRow = {
   slug: "acme",
 };
 
-function createFakeDb(rowsByTable: Record<string, unknown[]>) {
+function createFakeDb(options: {
+  domainAccess?: Array<{ domain: unknown; role: string | null }>;
+  workspaceRole?: string | null;
+}) {
   return {
     select: () => ({
       from: (table: unknown) => {
-        const rows = rowsByTable[getTableName(table as never)] ?? [];
-        const query = {
-          where: () => query,
-          limit: () => query,
-          then: (
-            onFulfilled: (value: unknown) => unknown,
-            onRejected?: (reason: unknown) => unknown,
-          ) => Promise.resolve(rows).then(onFulfilled, onRejected),
+        if (getTableName(table as never) === "domains") {
+          return {
+            leftJoin: () => ({
+              where: () => ({
+                limit: async () => options.domainAccess ?? [],
+              }),
+            }),
+          };
+        }
+        return {
+          where: () => ({
+            limit: async () =>
+              options.workspaceRole ? [{ role: options.workspaceRole }] : [],
+          }),
         };
-        return query;
       },
     }),
   };
@@ -41,8 +49,7 @@ function createFakeDb(rowsByTable: Record<string, unknown[]>) {
 describe("findDomainAccess", () => {
   it("grants a workspace member even when they did not create the domain", async () => {
     const db = createFakeDb({
-      domains: [domainRow],
-      workspace_members: [{ role: "member" }],
+      domainAccess: [{ domain: domainRow, role: "member" }],
     });
 
     const access = await findDomainAccess(db as never, DOMAIN_ID, USER_ID);
@@ -56,8 +63,7 @@ describe("findDomainAccess", () => {
 
   it("does not treat the creator as an implicit member", async () => {
     const db = createFakeDb({
-      domains: [domainRow],
-      workspace_members: [],
+      domainAccess: [{ domain: domainRow, role: null }],
     });
 
     const access = await findDomainAccess(db as never, DOMAIN_ID, "creator-1");
@@ -66,7 +72,7 @@ describe("findDomainAccess", () => {
   });
 
   it("reports a missing domain separately from a missing membership", async () => {
-    const db = createFakeDb({ domains: [] });
+    const db = createFakeDb({ domainAccess: [] });
 
     await expect(
       findDomainAccess(db as never, DOMAIN_ID, USER_ID),
@@ -76,7 +82,7 @@ describe("findDomainAccess", () => {
 
 describe("findWorkspaceRole", () => {
   it("returns the membership role", async () => {
-    const db = createFakeDb({ workspace_members: [{ role: "admin" }] });
+    const db = createFakeDb({ workspaceRole: "admin" });
 
     await expect(
       findWorkspaceRole(db as never, WORKSPACE_ID, USER_ID),
@@ -84,7 +90,7 @@ describe("findWorkspaceRole", () => {
   });
 
   it("returns null when the user is not a member", async () => {
-    const db = createFakeDb({ workspace_members: [] });
+    const db = createFakeDb({ workspaceRole: null });
 
     await expect(
       findWorkspaceRole(db as never, WORKSPACE_ID, USER_ID),

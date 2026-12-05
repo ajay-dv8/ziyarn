@@ -104,6 +104,29 @@ function serviceWith(
 }
 
 describe("workspace service permissions", () => {
+  it("lists workspaces with the owner's effective plan", async () => {
+    const service = serviceWith({
+      workspace_members: [
+        {
+          workspace: { id: "ws-1", name: "One", ownerId: OWNER_ID },
+          role: "owner",
+          plan: "ultimate",
+          subscriptionStatus: "active",
+        },
+        {
+          workspace: { id: "ws-2", name: "Two", ownerId: OWNER_ID },
+          role: "member",
+          plan: "ultimate",
+          subscriptionStatus: "canceled",
+        },
+      ],
+    })
+
+    const rows = await service.listWorkspaces(new Headers())
+
+    expect(rows.map((row) => row.plan)).toEqual(["ultimate", "free"])
+  })
+
   it("refuses a signed-out caller", async () => {
     const service = serviceWith({}, null)
     await expect(service.listMembers("ws-1", new Headers())).rejects.toThrow(

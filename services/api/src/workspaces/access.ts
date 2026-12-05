@@ -35,28 +35,23 @@ export async function findDomainAccess(
   domainId: string,
   userId: string,
 ): Promise<DomainAccess> {
-  const [domain] = await db
-    .select()
+  const [row] = await db
+    .select({ domain: domains, role: workspaceMembers.role })
     .from(domains)
-    .where(eq(domains.id, domainId))
-    .limit(1);
-
-  if (!domain) return { kind: "not_found" };
-
-  const [membership] = await db
-    .select({ role: workspaceMembers.role })
-    .from(workspaceMembers)
-    .where(
+    .leftJoin(
+      workspaceMembers,
       and(
-        eq(workspaceMembers.workspaceId, domain.workspaceId),
+        eq(workspaceMembers.workspaceId, domains.workspaceId),
         eq(workspaceMembers.userId, userId),
       ),
     )
+    .where(eq(domains.id, domainId))
     .limit(1);
 
-  if (!membership) return { kind: "forbidden" };
+  if (!row) return { kind: "not_found" };
+  if (!row.role) return { kind: "forbidden" };
 
-  return { kind: "ok", domain, role: membership.role };
+  return { kind: "ok", domain: row.domain, role: row.role };
 }
 
 /** Returns the caller's role in a workspace, or null when not a member. */

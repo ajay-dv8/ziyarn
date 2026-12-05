@@ -17,7 +17,7 @@ const PAID_SUBSCRIPTION_STATUSES = new Set([
   "past_due",
 ]);
 
-function planForSubscription(
+export function planForSubscription(
   subscription: { plan: string; status: string } | null,
 ): Plan {
   if (!subscription || !PAID_SUBSCRIPTION_STATUSES.has(subscription.status)) {
@@ -35,20 +35,15 @@ export async function resolveWorkspacePlan(
   db: Database,
   workspaceId: string,
 ): Promise<Plan> {
-  const [workspace] = await db
-    .select({ ownerId: workspaces.ownerId })
+  const [row] = await db
+    .select({ plan: subscriptions.plan, status: subscriptions.status })
     .from(workspaces)
+    .leftJoin(subscriptions, eq(subscriptions.ownerId, workspaces.ownerId))
     .where(eq(workspaces.id, workspaceId))
     .limit(1);
-  if (!workspace) return "free";
 
-  const [subscription] = await db
-    .select({ plan: subscriptions.plan, status: subscriptions.status })
-    .from(subscriptions)
-    .where(eq(subscriptions.ownerId, workspace.ownerId))
-    .limit(1);
-
-  return planForSubscription(subscription ?? null);
+  if (!row || !row.plan || !row.status) return "free";
+  return planForSubscription({ plan: row.plan, status: row.status });
 }
 
 /** The plan a user's own subscription grants, used for workspace limits. */

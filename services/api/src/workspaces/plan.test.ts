@@ -16,6 +16,7 @@ function createFakeDb(rowsByTable: Record<string, unknown[]>) {
       from: (table: unknown) => {
         const rows = rowsByTable[getTableName(table as never)] ?? [];
         const query = {
+          leftJoin: () => query,
           where: () => query,
           limit: () => query,
           then: (
@@ -32,8 +33,7 @@ function createFakeDb(rowsByTable: Record<string, unknown[]>) {
 describe("resolveWorkspacePlan", () => {
   it("uses the workspace owner's active subscription", async () => {
     const db = createFakeDb({
-      workspaces: [{ ownerId: OWNER_ID }],
-      subscriptions: [{ plan: "ultimate", status: "active" }],
+      workspaces: [{ plan: "ultimate", status: "active" }],
     });
 
     await expect(resolveWorkspacePlan(db as never, WORKSPACE_ID)).resolves.toBe(
@@ -43,8 +43,7 @@ describe("resolveWorkspacePlan", () => {
 
   it("falls back to free when the owner's subscription is canceled", async () => {
     const db = createFakeDb({
-      workspaces: [{ ownerId: OWNER_ID }],
-      subscriptions: [{ plan: "pro", status: "canceled" }],
+      workspaces: [{ plan: "pro", status: "canceled" }],
     });
 
     await expect(resolveWorkspacePlan(db as never, WORKSPACE_ID)).resolves.toBe(
@@ -54,6 +53,16 @@ describe("resolveWorkspacePlan", () => {
 
   it("treats a missing workspace as free", async () => {
     const db = createFakeDb({ workspaces: [] });
+
+    await expect(resolveWorkspacePlan(db as never, WORKSPACE_ID)).resolves.toBe(
+      "free",
+    );
+  });
+
+  it("treats a workspace without a subscription as free", async () => {
+    const db = createFakeDb({
+      workspaces: [{ plan: null, status: null }],
+    });
 
     await expect(resolveWorkspacePlan(db as never, WORKSPACE_ID)).resolves.toBe(
       "free",

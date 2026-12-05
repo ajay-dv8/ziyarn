@@ -12,12 +12,14 @@ import {
 } from "@repo/database/schema/workspaces";
 import { user } from "@repo/database/schema/auth";
 import { domains } from "@repo/database/schema/domains";
+import { subscriptions } from "@repo/database/schema/billing";
 import {
   assertCanAddMember,
   assertCanCreateWorkspace,
   getPlanLimits,
 } from "@repo/api/plans";
 import {
+  planForSubscription,
   resolveUserPlan,
   resolveWorkspacePlan,
 } from "@repo/api/workspaces/plan";
@@ -224,17 +226,27 @@ export function createWorkspaceService(deps: {
         .select({
           workspace: workspaces,
           role: workspaceMembers.role,
+          plan: subscriptions.plan,
+          subscriptionStatus: subscriptions.status,
         })
         .from(workspaceMembers)
         .innerJoin(workspaces, eq(workspaceMembers.workspaceId, workspaces.id))
+        .leftJoin(subscriptions, eq(subscriptions.ownerId, workspaces.ownerId))
         .where(eq(workspaceMembers.userId, session.user.id))
         // First-joined first: the fallback active workspace is the first row.
         .orderBy(workspaceMembers.createdAt);
 
-      return memberships.map(({ workspace, role }) => ({
-        ...workspace,
-        role,
-      }));
+      return memberships.map(
+        ({ workspace, role, plan, subscriptionStatus }) => ({
+          ...workspace,
+          role,
+          plan: planForSubscription(
+            plan && subscriptionStatus
+              ? { plan, status: subscriptionStatus }
+              : null,
+          ),
+        }),
+      );
     },
 
     /** Returns a workspace and the caller's role if they are a member. */
