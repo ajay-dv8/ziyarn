@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Campaign } from "@repo/database/schema";
 
-import { createEmailService } from "@repo/api/email";
+import { createEmailService, mapWithConcurrency } from "@repo/api/email";
 
 const DUE_CAMPAIGN = {
   id: "campaign-1",
@@ -64,6 +64,44 @@ function createFakeDb({ due, claim, onReschedule }: FakeDbOptions) {
 function createService(fakeDb: ReturnType<typeof createFakeDb>) {
   return createEmailService({ db: fakeDb as never });
 }
+
+describe("mapWithConcurrency", () => {
+  it("bounds in-flight work and preserves input order", async () => {
+    let active = 0;
+    let peak = 0;
+
+    const results = await mapWithConcurrency(
+      [1, 2, 3, 4, 5, 6, 7],
+      3,
+      async (item) => {
+        active += 1;
+        peak = Math.max(peak, active);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        active -= 1;
+        return item * 2;
+      },
+    );
+
+    expect(peak).toBe(3);
+    expect(results).toEqual([2, 4, 6, 8, 10, 12, 14]);
+  });
+
+  it("handles an empty list without starting a worker", async () => {
+    const mapper = vi.fn(async (item: number) => item);
+
+    await expect(mapWithConcurrency([], 5, mapper)).resolves.toEqual([]);
+    expect(mapper).not.toHaveBeenCalled();
+  });
+
+  it("propagates a send failure to the caller", async () => {
+    await expect(
+      mapWithConcurrency([1, 2, 3], 2, async (item) => {
+        if (item === 2) throw new Error("smtp down");
+        return item;
+      }),
+    ).rejects.toThrow("smtp down");
+  });
+});
 
 describe("processDueCampaigns", () => {
   beforeEach(() => {

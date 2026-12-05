@@ -168,6 +168,38 @@ async function sendOne(
   }
 }
 
+export const EMAIL_SEND_CONCURRENCY = 5;
+
+/**
+ * Runs `mapper` over `items` with at most `limit` in flight, preserving order.
+ * SMTP providers rate-limit per connection, so this is deliberately small.
+ */
+export async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  mapper: (item: T) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+
+  const workers = Array.from(
+    { length: Math.min(limit, items.length) },
+    async () => {
+      while (nextIndex < items.length) {
+        const index = nextIndex;
+        nextIndex += 1;
+        const item = items[index];
+        if (item === undefined) break;
+        results[index] = await mapper(item);
+      }
+    },
+  );
+
+  await Promise.all(workers);
+  return results;
+}
+
 export function createEmailService(deps: { db: Database }) {
   const { db } = deps;
 
@@ -527,32 +559,47 @@ export function createEmailService(deps: { db: Database }) {
 
       const transport = createTransport(config);
 
-      let sent = 0;
-      let failed = 0;
-      for (const recipient of inserted) {
-        const result = await sendOne(
-          transport,
-          config.from,
-          campaign,
+      const results = await mapWithConcurrency(
+        inserted,
+        EMAIL_SEND_CONCURRENCY,
+        async (recipient) => ({
           recipient,
-        );
-        if (result.ok) {
-          sent += 1;
-          await db
-            .update(campaignRecipients)
-            .set({
-              status: "sent",
-              resendEmailId: result.id,
-              updatedAt: new Date(),
-            })
-            .where(eq(campaignRecipients.id, recipient.id));
+          result: await sendOne(transport, config.from, campaign, recipient),
+        }),
+      );
+
+      const sentRows: { id: string; resendEmailId: string }[] = [];
+      const failedIds: string[] = [];
+      for (const entry of results) {
+        if (entry.result.ok) {
+          sentRows.push({
+            id: entry.recipient.id,
+            resendEmailId: entry.result.id,
+          });
         } else {
-          failed += 1;
-          await db
-            .update(campaignRecipients)
-            .set({ status: "failed", updatedAt: new Date() })
-            .where(eq(campaignRecipients.id, recipient.id));
+          failedIds.push(entry.recipient.id);
         }
+      }
+      const sent = sentRows.length;
+      const failed = failedIds.length;
+
+      if (sentRows.length > 0) {
+        await db.execute(sql`
+          UPDATE campaign_recipients AS recipient
+          SET status = 'sent',
+              resend_email_id = data.resend_email_id,
+              updated_at = now()
+          FROM jsonb_to_recordset(${JSON.stringify(sentRows)}::jsonb)
+            AS data(id uuid, resend_email_id text)
+          WHERE recipient.id = data.id
+        `);
+      }
+
+      if (failedIds.length > 0) {
+        await db
+          .update(campaignRecipients)
+          .set({ status: "failed", updatedAt: new Date() })
+          .where(inArray(campaignRecipients.id, failedIds));
       }
 
       await db
