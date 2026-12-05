@@ -123,7 +123,7 @@ async function upsertSyncedProducts(
  * Upserts database-synced orders by (domainId, externalKey). Orders without
  * an external key are never touched. Returns the number of rows processed.
  */
-async function upsertSyncedOrders(
+export async function upsertSyncedOrders(
   db: Database,
   input: {
     domainId: string;
@@ -133,12 +133,14 @@ async function upsertSyncedOrders(
 ): Promise<number> {
   if (input.rows.length === 0) return 0;
 
-  // Insert one at a time to handle unique constraint on externalKey
-  // gracefully (last-wins semantics within a batch).
-  for (const row of input.rows) {
-    await db
-      .insert(payments)
-      .values({
+  // Last row wins when the same external key appears twice in one batch.
+  const byExternalKey = new Map<string, MappedOrder>();
+  for (const row of input.rows) byExternalKey.set(row.externalKey, row);
+
+  await db
+    .insert(payments)
+    .values(
+      [...byExternalKey.values()].map((row) => ({
         domainId: input.domainId,
         externalKey: row.externalKey,
         email: row.email,
@@ -147,19 +149,19 @@ async function upsertSyncedOrders(
         currency: row.currency,
         status: row.status as "pending" | "requires_payment" | "paid" | "failed",
         createdAt: row.createdAt ?? new Date(),
-      })
-      .onConflictDoUpdate({
-        target: [payments.domainId, payments.externalKey],
-        set: {
-          email: sql`excluded.email`,
-          description: sql`excluded.description`,
-          amountMinor: sql`excluded.amount_minor`,
-          currency: sql`excluded.currency`,
-          status: sql`excluded.status`,
-          updatedAt: new Date(),
-        },
-      });
-  }
+      })),
+    )
+    .onConflictDoUpdate({
+      target: [payments.domainId, payments.externalKey],
+      set: {
+        email: sql`excluded.email`,
+        description: sql`excluded.description`,
+        amountMinor: sql`excluded.amount_minor`,
+        currency: sql`excluded.currency`,
+        status: sql`excluded.status`,
+        updatedAt: new Date(),
+      },
+    });
 
   return input.rows.length;
 }
@@ -471,34 +473,48 @@ export function createDataSourcesService(deps: {
         .from(dataSources)
         .where(eq(dataSources.agentId, input.agentId));
 
-      const result = [];
-      for (const source of sources) {
-        const tables = await db
-          .select({
-            id: dataSourceTables.id,
-            tableName: dataSourceTables.tableName,
-            columnsJson: dataSourceTables.columnsJson,
-            rowCount: dataSourceTables.rowCount,
-            relevant: dataSourceTables.relevant,
-            included: dataSourceTables.included,
-            includeProducts: dataSourceTables.includeProducts,
-          })
-          .from(dataSourceTables)
-          .where(eq(dataSourceTables.dataSourceId, source.id));
+      const sourceIds = sources.map((source) => source.id);
+      const tables =
+        sourceIds.length === 0
+          ? []
+          : await db
+              .select({
+                dataSourceId: dataSourceTables.dataSourceId,
+                id: dataSourceTables.id,
+                tableName: dataSourceTables.tableName,
+                columnsJson: dataSourceTables.columnsJson,
+                rowCount: dataSourceTables.rowCount,
+                relevant: dataSourceTables.relevant,
+                included: dataSourceTables.included,
+                includeProducts: dataSourceTables.includeProducts,
+              })
+              .from(dataSourceTables)
+              .where(inArray(dataSourceTables.dataSourceId, sourceIds));
 
-        result.push({
-          ...source,
-          credentialsEncrypted: undefined,
-          tables: tables.map((table) => ({
-            ...table,
-            productEligible:
-              mapProductColumns(
-                (table.columnsJson as Array<{ name: string; type: string }> | null) ?? [],
-              ) !== null,
-          })),
-        });
+      const tablesBySource = new Map<string, (typeof tables)[number][]>();
+      for (const table of tables) {
+        const group = tablesBySource.get(table.dataSourceId) ?? [];
+        group.push(table);
+        tablesBySource.set(table.dataSourceId, group);
       }
-      return result;
+
+      return sources.map((source) => ({
+        ...source,
+        credentialsEncrypted: undefined,
+        tables: (tablesBySource.get(source.id) ?? []).map((table) => ({
+          id: table.id,
+          tableName: table.tableName,
+          columnsJson: table.columnsJson,
+          rowCount: table.rowCount,
+          relevant: table.relevant,
+          included: table.included,
+          includeProducts: table.includeProducts,
+          productEligible:
+            mapProductColumns(
+              (table.columnsJson as Array<{ name: string; type: string }> | null) ?? [],
+            ) !== null,
+        })),
+      }));
     },
 
     /** Persists user table selection before/without sync. */
@@ -512,31 +528,49 @@ export function createDataSourcesService(deps: {
         headers,
       );
 
-      for (const selection of input.selections) {
-        const patch: {
+      const byTableName = new Map<
+        string,
+        {
+          tableName: string;
           included?: boolean;
           includeProducts?: boolean;
           includeOrders?: boolean;
-        } = {};
-        if (selection.included !== undefined) {
-          patch.included = selection.included;
         }
-        if (selection.includeProducts !== undefined) {
-          patch.includeProducts = selection.includeProducts;
-        }
-        if (selection.includeOrders !== undefined) {
-          patch.includeOrders = selection.includeOrders;
-        }
-        await db
-          .update(dataSourceTables)
-          .set(patch)
-          .where(
-            and(
-              eq(dataSourceTables.dataSourceId, source.id),
-              eq(dataSourceTables.tableName, selection.tableName),
-            ),
-          );
+      >();
+      for (const selection of input.selections) {
+        const previous = byTableName.get(selection.tableName);
+        byTableName.set(selection.tableName, {
+          tableName: selection.tableName,
+          included: selection.included ?? previous?.included,
+          includeProducts:
+            selection.includeProducts ?? previous?.includeProducts,
+          includeOrders: selection.includeOrders ?? previous?.includeOrders,
+        });
       }
+      const selections = [...byTableName.values()].map((selection) => ({
+        table_name: selection.tableName,
+        included: selection.included ?? null,
+        include_products: selection.includeProducts ?? null,
+        include_orders: selection.includeOrders ?? null,
+      }));
+
+      // One statement; omitted fields keep their stored value. Duplicate table
+      // names are collapsed above so the last selection wins deterministically.
+      await db.execute(sql`
+        UPDATE ${dataSourceTables} AS table_row
+        SET "included" = COALESCE(selection_row.included, table_row."included"),
+            "include_products" = COALESCE(selection_row.include_products, table_row."include_products"),
+            "include_orders" = COALESCE(selection_row.include_orders, table_row."include_orders")
+        FROM jsonb_to_recordset(${JSON.stringify(selections)}::jsonb) AS selection_row(
+          table_name text,
+          included boolean,
+          include_products boolean,
+          include_orders boolean
+        )
+        WHERE table_row."data_source_id" = ${source.id}
+          AND table_row."table_name" = selection_row.table_name
+      `);
+
       return { ok: true };
     },
 
@@ -662,20 +696,39 @@ export function createDataSourcesService(deps: {
           );
         }
 
-        // Refresh stored metadata for all known tables.
+        // Refresh stored metadata for all known tables in one statement.
+        const freshById = new Map<
+          string,
+          { columnsJson: unknown; rowCount: number | null }
+        >();
         for (const table of tables) {
           const fresh = freshTables.find(
             (candidate) => candidate.name === table.tableName,
           );
           if (fresh) {
-            await db
-              .update(dataSourceTables)
-              .set({
-                columnsJson: fresh.columns,
-                rowCount: fresh.rowCount,
-              })
-              .where(eq(dataSourceTables.id, table.id));
+            freshById.set(table.id, {
+              columnsJson: fresh.columns,
+              rowCount: fresh.rowCount,
+            });
           }
+        }
+        if (freshById.size > 0) {
+          const freshRows = [...freshById.entries()].map(([id, fresh]) => ({
+            id,
+            columns_json: fresh.columnsJson,
+            row_count: fresh.rowCount,
+          }));
+          await db.execute(sql`
+            UPDATE ${dataSourceTables} AS table_row
+            SET "columns_json" = fresh.columns_json,
+                "row_count" = fresh.row_count
+            FROM jsonb_to_recordset(${JSON.stringify(freshRows)}::jsonb) AS fresh(
+              id uuid,
+              columns_json jsonb,
+              row_count integer
+            )
+            WHERE table_row."id" = fresh.id
+          `);
         }
 
         await db
