@@ -1,4 +1,4 @@
-import { eq, sql, desc, count, ilike, and, gte } from "drizzle-orm";
+import { eq, sql, desc, count, ilike, and, gte, inArray } from "drizzle-orm";
 import { db } from "@/lib/db";
 import {
   user,
@@ -17,27 +17,39 @@ import {
 } from "@repo/database/schema";
 
 export async function getPlatformStats() {
-  const [userCount] = await db.select({ count: count() }).from(user);
-  const [domainCount] = await db.select({ count: count() }).from(domains);
-  const [conversationCount] = await db.select({ count: count() }).from(conversations);
-  const [paymentCount] = await db.select({ count: count() }).from(payments);
-  const [activeSubCount] = await db
-    .select({ count: count() })
-    .from(subscriptions)
-    .where(eq(subscriptions.status, "active"));
-
-  const totalRevenue = await db
-    .select({ total: sql<number>`coalesce(sum(${payments.amountMinor}), 0)` })
-    .from(payments)
-    .where(eq(payments.status, "paid"));
+  const result = await db.execute<{
+    users: number;
+    domains: number;
+    conversations: number;
+    payments: number;
+    active_subscriptions: number;
+    total_revenue: string | number;
+  }>(sql`
+    select
+      (select count(*)::int from ${user}) as users,
+      (select count(*)::int from ${domains}) as domains,
+      (select count(*)::int from ${conversations}) as conversations,
+      (select count(*)::int from ${payments}) as payments,
+      (
+        select count(*)::int
+        from ${subscriptions}
+        where ${subscriptions.status} = 'active'
+      ) as active_subscriptions,
+      (
+        select coalesce(sum(${payments.amountMinor}), 0)::bigint
+        from ${payments}
+        where ${payments.status} = 'paid'
+      ) as total_revenue
+  `);
+  const stats = result.rows[0];
 
   return {
-    users: userCount?.count ?? 0,
-    domains: domainCount?.count ?? 0,
-    conversations: conversationCount?.count ?? 0,
-    payments: paymentCount?.count ?? 0,
-    activeSubscriptions: activeSubCount?.count ?? 0,
-    totalRevenue: totalRevenue[0]?.total ?? 0,
+    users: Number(stats?.users ?? 0),
+    domains: Number(stats?.domains ?? 0),
+    conversations: Number(stats?.conversations ?? 0),
+    payments: Number(stats?.payments ?? 0),
+    activeSubscriptions: Number(stats?.active_subscriptions ?? 0),
+    totalRevenue: Number(stats?.total_revenue ?? 0),
   };
 }
 
@@ -58,60 +70,67 @@ export async function listUsers({
       )
     : undefined;
 
-  const users = await db
-    .select({
-      id: user.id,
-      name: user.name,
-      email: user.email,
-      emailVerified: user.emailVerified,
-      createdAt: user.createdAt,
-    })
-    .from(user)
-    .where(where)
-    .orderBy(desc(user.createdAt))
-    .limit(pageSize)
-    .offset(offset);
+  const [users, [total]] = await Promise.all([
+    db
+      .select({
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        emailVerified: user.emailVerified,
+        createdAt: user.createdAt,
+        updatedAt: user.updatedAt,
+      })
+      .from(user)
+      .where(where)
+      .orderBy(desc(user.createdAt))
+      .limit(pageSize)
+      .offset(offset),
+    db.select({ count: count() }).from(user).where(where),
+  ]);
 
-  const [total] = await db
-    .select({ count: count() })
-    .from(user)
-    .where(where);
+  const userIds = users.map((userData) => userData.id);
+  const userDomains =
+    userIds.length === 0
+      ? []
+      : await db
+          .select({ ownerId: domains.ownerId, plan: domains.plan })
+          .from(domains)
+          .where(inArray(domains.ownerId, userIds));
 
-  // Enrich with domain count and plan
-  const enriched = await Promise.all(
-    users.map(async (userData) => {
-      const userDomains = await db
-        .select({ id: domains.id, plan: domains.plan })
-        .from(domains)
-        .where(eq(domains.ownerId, userData.id));
+  const domainsByOwner = new Map<string, Array<{ plan: string }>>();
+  for (const domain of userDomains) {
+    if (!domain.ownerId) continue;
+    const ownerDomains = domainsByOwner.get(domain.ownerId) ?? [];
+    ownerDomains.push({ plan: domain.plan });
+    domainsByOwner.set(domain.ownerId, ownerDomains);
+  }
 
-      const planRank: Record<string, number> = {
-        free: 0,
-        standard: 1,
-        pro: 2,
-        ultimate: 3,
-        custom: 4,
-      };
-      const bestPlan = userDomains.reduce<string>(
-        (best, domain) =>
-          (planRank[domain.plan] ?? 0) > (planRank[best] ?? 0) ? domain.plan : best,
-        "free",
-      );
+  const planRank: Record<string, number> = {
+    free: 0,
+    standard: 1,
+    pro: 2,
+    ultimate: 3,
+    custom: 4,
+  };
 
-      const [sessionRow] = await db
-        .select()
-        .from(user)
-        .where(eq(user.id, userData.id))
-        .limit(1);
+  const enriched = users.map((userData) => {
+    const { updatedAt, ...rest } = userData;
+    const ownerDomains = domainsByOwner.get(userData.id) ?? [];
+    const bestPlan = ownerDomains.reduce<string>(
+      (best, domain) =>
+        (planRank[domain.plan] ?? 0) > (planRank[best] ?? 0)
+          ? domain.plan
+          : best,
+      "free",
+    );
 
-      return {
-        ...userData,
-        domainCount: userDomains.length,
-        plan: bestPlan,
-        lastActive: sessionRow?.updatedAt,
-      };
-    }),
-  );
+    return {
+      ...rest,
+      domainCount: ownerDomains.length,
+      plan: bestPlan,
+      lastActive: updatedAt,
+    };
+  });
 
   return {
     users: enriched,
@@ -130,28 +149,22 @@ export async function getUserDetail(userId: string) {
 
   if (!userData) return null;
 
-  const userDomains = await db
-    .select()
-    .from(domains)
-    .where(eq(domains.ownerId, userId));
-
-  const userWorkspaces = await db
-    .select({
-      id: workspaces.id,
-      name: workspaces.name,
-      createdAt: workspaces.createdAt,
-    })
-    .from(workspaces)
-    .innerJoin(
-      workspaceMembers,
-      eq(workspaceMembers.workspaceId, workspaces.id),
-    )
-    .where(eq(workspaceMembers.userId, userId));
-
-  const userSubscriptions = await db
-    .select()
-    .from(subscriptions)
-    .where(eq(subscriptions.ownerId, userId));
+  const [userDomains, userWorkspaces, userSubscriptions] = await Promise.all([
+    db.select().from(domains).where(eq(domains.ownerId, userId)),
+    db
+      .select({
+        id: workspaces.id,
+        name: workspaces.name,
+        createdAt: workspaces.createdAt,
+      })
+      .from(workspaces)
+      .innerJoin(
+        workspaceMembers,
+        eq(workspaceMembers.workspaceId, workspaces.id),
+      )
+      .where(eq(workspaceMembers.userId, userId)),
+    db.select().from(subscriptions).where(eq(subscriptions.ownerId, userId)),
+  ]);
 
   return {
     ...userData,
@@ -183,54 +196,73 @@ export async function listDomains({
   }
   const where = conditions.length > 0 ? and(...conditions) : undefined;
 
-  const domainList = await db
-    .select({
-      id: domains.id,
-      name: domains.name,
-      slug: domains.slug,
-      plan: domains.plan,
-      businessType: domains.businessType,
-      ownerId: domains.ownerId,
-      createdAt: domains.createdAt,
-    })
-    .from(domains)
-    .where(where)
-    .orderBy(desc(domains.createdAt))
-    .limit(pageSize)
-    .offset(offset);
+  const [domainList, [total]] = await Promise.all([
+    db
+      .select({
+        id: domains.id,
+        name: domains.name,
+        slug: domains.slug,
+        plan: domains.plan,
+        businessType: domains.businessType,
+        ownerId: domains.ownerId,
+        createdAt: domains.createdAt,
+      })
+      .from(domains)
+      .where(where)
+      .orderBy(desc(domains.createdAt))
+      .limit(pageSize)
+      .offset(offset),
+    db.select({ count: count() }).from(domains).where(where),
+  ]);
 
-  const [total] = await db
-    .select({ count: count() })
-    .from(domains)
-    .where(where);
+  const domainIds = domainList.map((domain) => domain.id);
+  const ownerIds = [
+    ...new Set(
+      domainList
+        .map((domain) => domain.ownerId)
+        .filter((ownerId): ownerId is string => Boolean(ownerId)),
+    ),
+  ];
 
-  // Enrich with owner name and conversation count
-  const enriched = await Promise.all(
-    domainList.map(async (domain) => {
-      const owner = domain.ownerId
-        ? (
-            await db
-              .select({ name: user.name, email: user.email })
-              .from(user)
-              .where(eq(user.id, domain.ownerId))
-              .limit(1)
-          )[0]
-        : undefined;
+  const ownersPromise =
+    ownerIds.length === 0
+      ? Promise.resolve(
+          [] as Array<{ id: string; name: string; email: string }>,
+        )
+      : db
+          .select({ id: user.id, name: user.name, email: user.email })
+          .from(user)
+          .where(inArray(user.id, ownerIds));
+  const conversationCountsPromise =
+    domainIds.length === 0
+      ? Promise.resolve([] as Array<{ domainId: string; count: number }>)
+      : db
+          .select({ domainId: agents.domainId, count: count() })
+          .from(conversations)
+          .innerJoin(agents, eq(conversations.agentId, agents.id))
+          .where(inArray(agents.domainId, domainIds))
+          .groupBy(agents.domainId);
 
-      const [convCount] = await db
-        .select({ count: count() })
-        .from(conversations)
-        .innerJoin(agents, eq(agents.domainId, domain.id))
-        .where(eq(conversations.agentId, agents.id));
+  const [owners, conversationCounts] = await Promise.all([
+    ownersPromise,
+    conversationCountsPromise,
+  ]);
 
-      return {
-        ...domain,
-        ownerName: owner?.name ?? "Unknown",
-        ownerEmail: owner?.email ?? "Unknown",
-        conversationCount: convCount?.count ?? 0,
-      };
-    }),
+  const ownersById = new Map(owners.map((owner) => [owner.id, owner]));
+  const countsByDomain = new Map(
+    conversationCounts.map((row) => [row.domainId, row.count]),
   );
+
+  const enriched = domainList.map((domain) => {
+    const owner = domain.ownerId ? ownersById.get(domain.ownerId) : undefined;
+
+    return {
+      ...domain,
+      ownerName: owner?.name ?? "Unknown",
+      ownerEmail: owner?.email ?? "Unknown",
+      conversationCount: countsByDomain.get(domain.id) ?? 0,
+    };
+  });
 
   return {
     domains: enriched,
@@ -312,42 +344,74 @@ export async function listWorkspaces({
 } = {}) {
   const offset = (page - 1) * pageSize;
 
-  const workspaceList = await db
-    .select()
-    .from(workspaces)
-    .orderBy(desc(workspaces.createdAt))
-    .limit(pageSize)
-    .offset(offset);
+  const [workspaceList, [total]] = await Promise.all([
+    db
+      .select()
+      .from(workspaces)
+      .orderBy(desc(workspaces.createdAt))
+      .limit(pageSize)
+      .offset(offset),
+    db.select({ count: count() }).from(workspaces),
+  ]);
 
-  const [total] = await db.select({ count: count() }).from(workspaces);
+  const workspaceIds = workspaceList.map((workspace) => workspace.id);
+  const ownerIds = [
+    ...new Set(workspaceList.map((workspace) => workspace.ownerId)),
+  ];
 
-  const enriched = await Promise.all(
-    workspaceList.map(async (workspace) => {
-      const [owner] = await db
-        .select({ name: user.name, email: user.email })
-        .from(user)
-        .where(eq(user.id, workspace.ownerId))
-        .limit(1);
+  const ownersPromise =
+    ownerIds.length === 0
+      ? Promise.resolve(
+          [] as Array<{ id: string; name: string; email: string }>,
+        )
+      : db
+          .select({ id: user.id, name: user.name, email: user.email })
+          .from(user)
+          .where(inArray(user.id, ownerIds));
+  const memberCountsPromise =
+    workspaceIds.length === 0
+      ? Promise.resolve([] as Array<{ workspaceId: string; count: number }>)
+      : db
+          .select({
+            workspaceId: workspaceMembers.workspaceId,
+            count: count(),
+          })
+          .from(workspaceMembers)
+          .where(inArray(workspaceMembers.workspaceId, workspaceIds))
+          .groupBy(workspaceMembers.workspaceId);
+  const domainCountsPromise =
+    workspaceIds.length === 0
+      ? Promise.resolve([] as Array<{ workspaceId: string; count: number }>)
+      : db
+          .select({ workspaceId: domains.workspaceId, count: count() })
+          .from(domains)
+          .where(inArray(domains.workspaceId, workspaceIds))
+          .groupBy(domains.workspaceId);
 
-      const [memberCount] = await db
-        .select({ count: count() })
-        .from(workspaceMembers)
-        .where(eq(workspaceMembers.workspaceId, workspace.id));
+  const [owners, memberCounts, domainCounts] = await Promise.all([
+    ownersPromise,
+    memberCountsPromise,
+    domainCountsPromise,
+  ]);
 
-      const workspaceDomainCount = await db
-        .select({ count: count() })
-        .from(domains)
-        .where(eq(domains.workspaceId, workspace.id));
-
-      return {
-        ...workspace,
-        ownerName: owner?.name ?? "Unknown",
-        ownerEmail: owner?.email ?? "Unknown",
-        memberCount: memberCount?.count ?? 0,
-        domainCount: workspaceDomainCount[0]?.count ?? 0,
-      };
-    }),
+  const ownersById = new Map(owners.map((owner) => [owner.id, owner]));
+  const membersByWorkspace = new Map(
+    memberCounts.map((row) => [row.workspaceId, row.count]),
   );
+  const domainsByWorkspace = new Map(
+    domainCounts.map((row) => [row.workspaceId, row.count]),
+  );
+
+  const enriched = workspaceList.map((workspace) => {
+    const owner = ownersById.get(workspace.ownerId);
+    return {
+      ...workspace,
+      ownerName: owner?.name ?? "Unknown",
+      ownerEmail: owner?.email ?? "Unknown",
+      memberCount: membersByWorkspace.get(workspace.id) ?? 0,
+      domainCount: domainsByWorkspace.get(workspace.id) ?? 0,
+    };
+  });
 
   return {
     workspaces: enriched,
@@ -370,55 +434,51 @@ export async function listConversations({
 
   const where = status ? eq(conversations.status, status as "active" | "escalated" | "resolved" | "closed") : undefined;
 
-  const conversationList = await db
-    .select({
-      id: conversations.id,
-      title: conversations.title,
-      status: conversations.status,
-      visitorId: conversations.visitorId,
-      createdAt: conversations.createdAt,
-      agentId: conversations.agentId,
-    })
-    .from(conversations)
-    .where(where)
-    .orderBy(desc(conversations.createdAt))
-    .limit(pageSize)
-    .offset(offset);
+  const [conversationList, [total]] = await Promise.all([
+    db
+      .select({
+        id: conversations.id,
+        title: conversations.title,
+        status: conversations.status,
+        visitorId: conversations.visitorId,
+        createdAt: conversations.createdAt,
+        agentId: conversations.agentId,
+        agentName: agents.name,
+        domainName: domains.name,
+      })
+      .from(conversations)
+      .innerJoin(agents, eq(conversations.agentId, agents.id))
+      .innerJoin(domains, eq(agents.domainId, domains.id))
+      .where(where)
+      .orderBy(desc(conversations.createdAt))
+      .limit(pageSize)
+      .offset(offset),
+    db.select({ count: count() }).from(conversations).where(where),
+  ]);
 
-  const [total] = await db
-    .select({ count: count() })
-    .from(conversations)
-    .where(where);
-
-  const enriched = await Promise.all(
-    conversationList.map(async (conversation) => {
-      const [agent] = await db
-        .select({ name: agents.name, domainId: agents.domainId })
-        .from(agents)
-        .where(eq(agents.id, conversation.agentId))
-        .limit(1);
-
-      const [domain] = agent
-        ? await db
-            .select({ name: domains.name })
-            .from(domains)
-            .where(eq(domains.id, agent.domainId))
-            .limit(1)
-        : [null];
-
-      const [messageCount] = await db
-        .select({ count: count() })
-        .from(messages)
-        .where(eq(messages.conversationId, conversation.id));
-
-      return {
-        ...conversation,
-        agentName: agent?.name ?? "Unknown",
-        domainName: domain?.name ?? "Unknown",
-        messageCount: messageCount?.count ?? 0,
-      };
-    }),
+  const conversationIds = conversationList.map(
+    (conversation) => conversation.id,
   );
+  const messageCounts =
+    conversationIds.length === 0
+      ? []
+      : await db
+          .select({
+            conversationId: messages.conversationId,
+            count: count(),
+          })
+          .from(messages)
+          .where(inArray(messages.conversationId, conversationIds))
+          .groupBy(messages.conversationId);
+
+  const countsByConversation = new Map(
+    messageCounts.map((row) => [row.conversationId, row.count]),
+  );
+
+  const enriched = conversationList.map((conversation) => ({
+    ...conversation,
+    messageCount: countsByConversation.get(conversation.id) ?? 0,
+  }));
 
   return {
     conversations: enriched,
