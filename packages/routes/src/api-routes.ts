@@ -104,6 +104,11 @@ export const API_ROUTES = {
     identity: "/api/chat/identity",
   },
   customers: "/api/customers",
+  domains: {
+    /** Owner/admin end-user erasure and anonymisation. */
+    endUser: (domainId: string, endUserId: string) =>
+      `/api/domains/${domainId}/end-users/${endUserId}`,
+  },
   /** Public liveness/readiness check used by uptime monitoring. */
   health: "/api/health",
   integrations: {
