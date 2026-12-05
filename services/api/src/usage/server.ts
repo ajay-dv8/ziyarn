@@ -89,46 +89,55 @@ export function createUsageService(deps: {
         .from(domains)
         .where(eq(domains.workspaceId, workspaceId));
 
-      const [conversationRow] = await db
-        .select({ total: count() })
-        .from(conversations)
-        .innerJoin(agents, eq(conversations.agentId, agents.id))
-        .where(
-          and(
-            inArray(agents.domainId, domainIds),
-            gte(conversations.createdAt, start),
-            lt(conversations.createdAt, end),
-          ),
-        );
+      const [conversationRows, messageRows, emailRows, plan] =
+        await Promise.all([
+          db
+            .select({ total: count() })
+            .from(conversations)
+            .innerJoin(agents, eq(conversations.agentId, agents.id))
+            .where(
+              and(
+                inArray(agents.domainId, domainIds),
+                gte(conversations.createdAt, start),
+                lt(conversations.createdAt, end),
+              ),
+            ),
 
-      const [messageRow] = await db
-        .select({ total: count() })
-        .from(messages)
-        .innerJoin(conversations, eq(messages.conversationId, conversations.id))
-        .innerJoin(agents, eq(conversations.agentId, agents.id))
-        .where(
-          and(
-            inArray(agents.domainId, domainIds),
-            gte(messages.createdAt, start),
-            lt(messages.createdAt, end),
-          ),
-        );
+          db
+            .select({ total: count() })
+            .from(messages)
+            .innerJoin(
+              conversations,
+              eq(messages.conversationId, conversations.id),
+            )
+            .innerJoin(agents, eq(conversations.agentId, agents.id))
+            .where(
+              and(
+                inArray(agents.domainId, domainIds),
+                gte(messages.createdAt, start),
+                lt(messages.createdAt, end),
+              ),
+            ),
 
-      const [emailRow] = await db
-        .select({
-          total: sql<number>`coalesce(sum(${campaigns.sentCount} + ${campaigns.failedCount}), 0)::int`,
-        })
-        .from(campaigns)
-        .where(
-          and(
-            eq(campaigns.workspaceId, workspaceId),
-            eq(campaigns.status, "sent"),
-            gte(campaigns.createdAt, start),
-            lt(campaigns.createdAt, end),
-          ),
-        );
+          db
+            .select({
+              total: sql<number>`coalesce(sum(${campaigns.sentCount} + ${campaigns.failedCount}), 0)::int`,
+            })
+            .from(campaigns)
+            .where(
+              and(
+                eq(campaigns.workspaceId, workspaceId),
+                eq(campaigns.status, "sent"),
+                gte(campaigns.createdAt, start),
+                lt(campaigns.createdAt, end),
+              ),
+            ),
 
-      const plan = await resolveWorkspacePlan(db, workspaceId);
+          resolveWorkspacePlan(db, workspaceId),
+        ]);
+      const [conversationRow] = conversationRows;
+      const [messageRow] = messageRows;
+      const [emailRow] = emailRows;
 
       return {
         period,

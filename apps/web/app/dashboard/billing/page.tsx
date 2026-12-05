@@ -47,13 +47,14 @@ export default async function BillingPage() {
   if (!session) {
     return null;
   }
-  const access = await getActiveWorkspaceAccess(requestHeaders);
-  const plan = await getActiveWorkspacePlanForDashboard(requestHeaders);
+  const [access, plan, fetchedSubscription] = await Promise.all([
+    getActiveWorkspaceAccess(requestHeaders),
+    getActiveWorkspacePlanForDashboard(requestHeaders),
+    billingService.getSubscription(session.user.id),
+  ]);
   const limits = getPlanLimits(plan);
   const canManageBilling = access.ok && access.role === "owner";
-  const subscription = canManageBilling
-    ? await billingService.getSubscription(session.user.id)
-    : null;
+  const subscription = canManageBilling ? fetchedSubscription : null;
 
   return (
     <div className="space-y-6">
