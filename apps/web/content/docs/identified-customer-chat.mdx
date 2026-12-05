@@ -271,5 +271,21 @@ does not silently continue with an expired pass.
 
 Ziyarn stores the customer in `end_users` and links their conversations through
 `conversations.end_user_id`. Deleting the end user cascades to their
-conversations and messages. Contact support if you need a deletion procedure
-for a customer request.
+conversations and messages.
+
+Workspace owners and admins can call these endpoints from a signed-in dashboard
+session:
+
+```http
+DELETE /api/domains/{domainId}/end-users/{endUserId}
+PATCH  /api/domains/{domainId}/end-users/{endUserId}
+```
+
+- `DELETE` removes the end user and all of their conversations and messages.
+  This is the full erasure path for a deletion request.
+- `PATCH` anonymises the end user: it clears `email` and `name` and replaces
+  `externalId` with a random value, but keeps the conversation transcript. Use
+  `DELETE` when the transcript may contain personal data that must be erased.
+
+Both endpoints return `404` when the end user does not belong to the domain and
+`403` unless the caller is a workspace owner or admin.
