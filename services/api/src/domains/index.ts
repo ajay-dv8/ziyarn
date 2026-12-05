@@ -1,4 +1,8 @@
-export { createDomainsService, DomainServiceError } from "@repo/api/domains/server";
+export {
+  createDomainsService,
+  embedConfigForDomain,
+  DomainServiceError,
+} from "@repo/api/domains/server";
 
 export type { DomainsService, SessionWithUser } from "@repo/api/domains/server";
 

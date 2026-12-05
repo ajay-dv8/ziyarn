@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { count, eq } from "drizzle-orm";
 
 import type { Database } from "@repo/database";
-import { domains } from "@repo/database/schema/domains";
+import { domains, type Domain } from "@repo/database/schema/domains";
 import {
   workspaces,
   workspaceMembers,
@@ -86,6 +86,28 @@ const conflict = (field: string) =>
     "CONFLICT",
     `A domain with this ${field} already exists`,
   );
+
+/** Build the embed snippet from an already-loaded domain; no DB read. */
+export function embedConfigForDomain(
+  domain: Pick<Domain, "slug" | "embedSecret" | "plan" | "widgetVariant">,
+  baseUrl: string,
+) {
+  return {
+    slug: domain.slug,
+    widgetUrl: `${baseUrl}/widget.js`,
+    secret: domain.embedSecret,
+    // Emitted into the embed snippet as data-variant. Every variant is
+    // delivered by widget.js; Modern Sleek's script mounts the iframe that
+    // hosts its React surface. Normalised so a row holding a retired
+    // variant id still produces a working snippet, and clamped to the
+    // domain's plan so a downgraded account never serves a widget it no
+    // longer includes.
+    variant: clampWidgetVariantForPlan(
+      planSchema.parse(domain.plan),
+      domain.widgetVariant,
+    ),
+  };
+}
 
 /**
  * Workspace-scoped domain CRUD. Access is granted to members of the domain's
@@ -526,23 +548,10 @@ export function createDomainsService(deps: {
      */
     getEmbedConfig: async (id: string, headers: Headers) => {
       const { domain } = await requireDomainAccess(id, headers);
-      const baseUrl = process.env.BETTER_AUTH_URL ?? "http://localhost:3000";
-
-      return {
-        slug: domain.slug,
-        widgetUrl: `${baseUrl}/widget.js`,
-        secret: domain.embedSecret,
-        // Emitted into the embed snippet as data-variant. Every variant is
-        // delivered by widget.js; Modern Sleek's script mounts the iframe that
-        // hosts its React surface. Normalised so a row holding a retired
-        // variant id still produces a working snippet, and clamped to the
-        // domain's plan so a downgraded account never serves a widget it no
-        // longer includes.
-        variant: clampWidgetVariantForPlan(
-          planSchema.parse(domain.plan),
-          domain.widgetVariant,
-        ),
-      };
+      return embedConfigForDomain(
+        domain,
+        process.env.BETTER_AUTH_URL ?? "http://localhost:3000",
+      );
     },
   };
 }

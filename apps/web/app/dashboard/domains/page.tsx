@@ -3,6 +3,7 @@ import Link from "next/link";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 
+import { embedConfigForDomain } from "@repo/api/domains";
 import { PLAN_DISPLAY_NAMES } from "@repo/api/plans";
 import {
   Card,
@@ -21,6 +22,7 @@ import { EmbedSnippet } from "@/components/domains/embed-snippet";
 import { WidgetPreviewSwitcher } from "@/components/domains/widget-preview-switcher";
 import { APP_ROUTES } from "@/constants/routes";
 import { aiConfigService } from "@/services/ai-config-service";
+import { listDomainsForDashboard } from "@/services/dashboard-data";
 import { domainsService } from "@/services/domains-service";
 
 export const metadata: Metadata = {
@@ -33,7 +35,9 @@ export default async function DomainsPage({
   searchParams: Promise<{ domainId?: string; tab?: string }>;
 }) {
   const requestHeaders = await headers();
-  const domains = await domainsService.listDomains(requestHeaders);
+  const domains = await listDomainsForDashboard(requestHeaders);
+  const embedBaseUrl =
+    process.env.BETTER_AUTH_URL ?? "http://localhost:3000";
   const { domainId, tab } = await searchParams;
 
   // With ?domainId= this page is that one domain's Overview tab; without it, it
@@ -46,17 +50,14 @@ export default async function DomainsPage({
       // somewhere real rather than rendering an empty shell.
       redirect(APP_ROUTES.DASHBOARD_DOMAINS);
     }
-    const [embedConfig, aiWorkspace, aiOverride, identitySettings] =
-      await Promise.all([
-        domainsService
-          .getEmbedConfig(domain.id, requestHeaders)
-          .catch(() => null),
-        aiConfigService.getWorkspaceConfig(requestHeaders),
-        aiConfigService
-          .getDomainOverride(domain.id, requestHeaders)
-          .catch(() => null),
-        domainsService.getIdentitySettings(domain.id, requestHeaders),
-      ]);
+    const embedConfig = embedConfigForDomain(domain, embedBaseUrl);
+    const [aiWorkspace, aiOverride, identitySettings] = await Promise.all([
+      aiConfigService.getWorkspaceConfig(requestHeaders),
+      aiConfigService
+        .getDomainOverride(domain.id, requestHeaders)
+        .catch(() => null),
+      domainsService.getIdentitySettings(domain.id, requestHeaders),
+    ]);
 
     // Settings is a section of this page rather than its own route, so it is
     // selected with ?tab= instead of a path.
@@ -88,7 +89,7 @@ export default async function DomainsPage({
             aiOverride={aiOverride}
             aiWorkspace={aiWorkspace}
             identitySettings={identitySettings}
-            embedSecret={embedConfig?.secret ?? null}
+            embedSecret={embedConfig.secret}
           />
         </div>
       );
@@ -120,44 +121,36 @@ export default async function DomainsPage({
 
         <DomainTabs domainId={domain.id} active="overview" />
 
-        {embedConfig ? (
-          <Card>
-            <CardHeader>
-              <CardTitle>Install on {domain.name}</CardTitle>
-              <CardDescription>
-                Paste this before the closing &lt;/body&gt; tag.
-              </CardDescription>
-            </CardHeader>
-            <CardContent>
-              <EmbedSnippet
-                domainId={domain.id}
-                widgetUrl={embedConfig.widgetUrl}
-                slug={embedConfig.slug}
-                secret={embedConfig.secret}
-                variant={embedConfig.variant}
-              />
-            </CardContent>
-          </Card>
-        ) : null}
+        <Card>
+          <CardHeader>
+            <CardTitle>Install on {domain.name}</CardTitle>
+            <CardDescription>
+              Paste this before the closing &lt;/body&gt; tag.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <EmbedSnippet
+              domainId={domain.id}
+              widgetUrl={embedConfig.widgetUrl}
+              slug={embedConfig.slug}
+              secret={embedConfig.secret}
+              variant={embedConfig.variant}
+            />
+          </CardContent>
+        </Card>
 
-        {embedConfig ? (
-          <WidgetPreviewSwitcher
-            slug={embedConfig.slug}
-            secret={embedConfig.secret}
-            domainName={domain.name}
-            savedVariant={embedConfig.variant}
-          />
-        ) : null}
+        <WidgetPreviewSwitcher
+          slug={embedConfig.slug}
+          secret={embedConfig.secret}
+          domainName={domain.name}
+          savedVariant={embedConfig.variant}
+        />
       </div>
     );
   }
 
-  const embedConfigs = await Promise.all(
-    domains.map((domain) =>
-      domainsService
-        .getEmbedConfig(domain.id, requestHeaders)
-        .catch(() => null),
-    ),
+  const embedConfigs = domains.map((domain) =>
+    embedConfigForDomain(domain, embedBaseUrl),
   );
   const previewDomain = domains[0];
   const preview = previewDomain ? embedConfigs[0] : null;

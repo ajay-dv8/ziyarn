@@ -4,7 +4,10 @@ import { describe, expect, it, vi } from "vitest";
 import { PlanLimitError } from "@repo/api/plans";
 import { hashIdentityKey } from "@repo/api/identity/token";
 
-import { createDomainsService } from "@repo/api/domains/server";
+import {
+  createDomainsService,
+  embedConfigForDomain,
+} from "@repo/api/domains/server";
 
 const DOMAIN_ID = "11111111-1111-4111-8111-111111111111";
 const USER_ID = "user-1";
@@ -21,15 +24,35 @@ function createFakeDb(options: {
     select() {
       return {
         from(table: unknown) {
+          const tableName = getTableName(table as never);
+          if (tableName === "domains") {
+            return {
+              leftJoin: () => ({
+                where: () => ({
+                  limit: async () =>
+                    options.domain
+                      ? [
+                          {
+                            domain: options.domain,
+                            role:
+                              options.role === undefined
+                                ? "owner"
+                                : options.role,
+                          },
+                        ]
+                      : [],
+                }),
+              }),
+              where: () => ({
+                limit: async () =>
+                  options.domain ? [options.domain] : [],
+              }),
+            };
+          }
           return {
             where() {
               return {
-                limit: async () => {
-                  if (getTableName(table as never) === "domains") {
-                    return options.domain ? [options.domain] : [];
-                  }
-                  return [{ role: options.role ?? "owner" }];
-                },
+                limit: async () => [{ role: options.role ?? "owner" }],
               };
             },
           };
@@ -83,6 +106,42 @@ function serviceFor(
   });
   return { service, state };
 }
+
+describe("embedConfigForDomain", () => {
+  const embedDomain = {
+    slug: "demo",
+    embedSecret: "embed-secret",
+    plan: "pro",
+    widgetVariant: "glow",
+  } as const;
+
+  it("builds the snippet from an already-loaded domain", () => {
+    expect(embedConfigForDomain(embedDomain, "https://app.ziyarn.com")).toEqual({
+      slug: "demo",
+      widgetUrl: "https://app.ziyarn.com/widget.js",
+      secret: "embed-secret",
+      variant: "glow",
+    });
+  });
+
+  it("clamps a downgraded plan to an allowed variant", () => {
+    expect(
+      embedConfigForDomain(
+        { ...embedDomain, plan: "free" },
+        "https://app.ziyarn.com",
+      ).variant,
+    ).toBe("classic");
+  });
+
+  it("normalises a retired variant", () => {
+    expect(
+      embedConfigForDomain(
+        { ...embedDomain, widgetVariant: "hologram" },
+        "https://app.ziyarn.com",
+      ).variant,
+    ).toBe("classic");
+  });
+});
 
 describe("identity settings", () => {
   it("reports effective state and management rights", async () => {
