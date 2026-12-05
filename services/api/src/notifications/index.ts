@@ -6,6 +6,7 @@ export {
   ensureConversationEscalationNotification,
   markConversationNotificationsRead,
   notifyConversationEscalated,
+  notifyConversationEscalatedMany,
   pruneExpiredNotifications,
 } from "@repo/api/notifications/server";
 

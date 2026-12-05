@@ -1,4 +1,4 @@
-import { and, count, desc, eq, gt, isNull, lt } from "drizzle-orm";
+import { and, count, desc, eq, gt, isNull, lt, sql } from "drizzle-orm";
 
 import type { Database } from "@repo/database";
 import {
@@ -81,6 +81,47 @@ export function buildEscalationNotification(
   };
 }
 
+const NOTIFICATION_INSERT_CHUNK = 500;
+
+/**
+ * Creates/reopens or ensures one row per recipient in one statement per chunk.
+ * `reopen` clears `readAt`; `ensure` leaves an existing read row alone.
+ */
+export async function notifyConversationEscalatedMany(
+  db: Database,
+  inputs: ConversationEscalatedNotificationInput[],
+  mode: "reopen" | "ensure",
+): Promise<void> {
+  for (
+    let start = 0;
+    start < inputs.length;
+    start += NOTIFICATION_INSERT_CHUNK
+  ) {
+    const values = inputs
+      .slice(start, start + NOTIFICATION_INSERT_CHUNK)
+      .map(buildEscalationNotification);
+
+    const query = db.insert(notifications).values(values);
+    if (mode === "ensure") {
+      await query.onConflictDoNothing({
+        target: [notifications.userId, notifications.dedupeKey],
+      });
+      continue;
+    }
+
+    await query.onConflictDoUpdate({
+      target: [notifications.userId, notifications.dedupeKey],
+      set: {
+        title: sql`excluded.title`,
+        body: sql`excluded.body`,
+        readAt: null,
+        updatedAt: sql`excluded.updated_at`,
+        expiresAt: sql`excluded.expires_at`,
+      },
+    });
+  }
+}
+
 /**
  * Creates or reopens the one notification row for a conversation escalation.
  * Repeated calls for the same episode update the same row instead of creating
@@ -90,21 +131,7 @@ export async function notifyConversationEscalated(
   db: Database,
   input: ConversationEscalatedNotificationInput,
 ): Promise<void> {
-  const values = buildEscalationNotification(input);
-
-  await db
-    .insert(notifications)
-    .values(values)
-    .onConflictDoUpdate({
-      target: [notifications.userId, notifications.dedupeKey],
-      set: {
-        title: values.title,
-        body: values.body,
-        readAt: null,
-        updatedAt: values.updatedAt,
-        expiresAt: values.expiresAt,
-      },
-    });
+  await notifyConversationEscalatedMany(db, [input], "reopen");
 }
 
 /**
@@ -116,12 +143,7 @@ export async function ensureConversationEscalationNotification(
   db: Database,
   input: ConversationEscalatedNotificationInput,
 ): Promise<void> {
-  await db
-    .insert(notifications)
-    .values(buildEscalationNotification(input))
-    .onConflictDoNothing({
-      target: [notifications.userId, notifications.dedupeKey],
-    });
+  await notifyConversationEscalatedMany(db, [input], "ensure");
 }
 
 /** Marks every notification for one conversation as read for its owner. */

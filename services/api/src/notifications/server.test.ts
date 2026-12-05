@@ -6,6 +6,7 @@ import {
   createNotificationsService,
   ensureConversationEscalationNotification,
   notifyConversationEscalated,
+  notifyConversationEscalatedMany,
   pruneExpiredNotifications,
 } from "@repo/api/notifications/server";
 
@@ -124,11 +125,11 @@ describe("escalation notification content", () => {
 
 describe("notification writes", () => {
   it("reopens an existing deduped row as unread", async () => {
-    let values: Record<string, unknown> | undefined;
+    let values: Array<Record<string, unknown>> | undefined;
     let conflict: Record<string, unknown> | undefined;
     const db = {
       insert: () => ({
-        values: (nextValues: Record<string, unknown>) => {
+        values: (nextValues: Array<Record<string, unknown>>) => {
           values = nextValues;
           return {
             onConflictDoUpdate: async (options: Record<string, unknown>) => {
@@ -149,8 +150,8 @@ describe("notification writes", () => {
       now: NOW,
     });
 
-    expect(values?.readAt).toBeNull();
-    expect(values?.dedupeKey).toBe(
+    expect(values?.[0]?.readAt).toBeNull();
+    expect(values?.[0]?.dedupeKey).toBe(
       `conversation_escalated:${CONVERSATION_ID}`,
     );
     expect(conflict?.target).toEqual([
@@ -158,6 +159,80 @@ describe("notification writes", () => {
       expect.anything(),
     ]);
     expect(conflict?.set).toMatchObject({ readAt: null });
+  });
+
+  it("inserts every recipient in one statement", async () => {
+    let inserts = 0;
+    let values: Array<Record<string, unknown>> | undefined;
+    const db = {
+      insert: () => ({
+        values: (nextValues: Array<Record<string, unknown>>) => {
+          inserts += 1;
+          values = nextValues;
+          return { onConflictDoUpdate: async () => {} };
+        },
+      }),
+    };
+    const input = {
+      workspaceId: WORKSPACE_ID,
+      domainId: DOMAIN_ID,
+      conversationId: CONVERSATION_ID,
+      domainName: "Acme Support",
+      now: NOW,
+    };
+
+    await notifyConversationEscalatedMany(
+      db as never,
+      [
+        { ...input, userId: "user-1" },
+        { ...input, userId: "user-2" },
+      ],
+      "reopen",
+    );
+
+    expect(inserts).toBe(1);
+    expect(values?.map((value) => value.userId)).toEqual([
+      "user-1",
+      "user-2",
+    ]);
+  });
+
+  it("does nothing for an empty recipient list", async () => {
+    let inserts = 0;
+    const db = {
+      insert: () => {
+        inserts += 1;
+        return { values: () => ({}) };
+      },
+    };
+
+    await notifyConversationEscalatedMany(db as never, [], "reopen");
+
+    expect(inserts).toBe(0);
+  });
+
+  it("chunks very large recipient lists", async () => {
+    const sizes: number[] = [];
+    const db = {
+      insert: () => ({
+        values: (values: unknown[]) => {
+          sizes.push(values.length);
+          return { onConflictDoNothing: async () => {} };
+        },
+      }),
+    };
+    const inputs = Array.from({ length: 501 }, (_, index) => ({
+      userId: `user-${index}`,
+      workspaceId: WORKSPACE_ID,
+      domainId: DOMAIN_ID,
+      conversationId: CONVERSATION_ID,
+      domainName: "Acme Support",
+      now: NOW,
+    }));
+
+    await notifyConversationEscalatedMany(db as never, inputs, "ensure");
+
+    expect(sizes).toEqual([500, 1]);
   });
 
   it("does not reopen a read row for a repeated escalation", async () => {
