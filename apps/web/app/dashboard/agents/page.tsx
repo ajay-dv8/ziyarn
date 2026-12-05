@@ -16,7 +16,7 @@ import { CreateAgentButton } from "@/components/dashboard/create-agent-button";
 import { DomainTabs } from "@/components/domains/domain-tabs";
 import { authService } from "@/services/auth-service";
 import { agentsService } from "@/services/agents-service";
-import { domainsService } from "@/services/domains-service";
+import { listDomainsForDashboard } from "@/services/dashboard-data";
 
 export const metadata: Metadata = {
   title: "Agents",
@@ -33,16 +33,12 @@ export default async function AgentsPage({
     return null;
   }
 
-  const domains = await domainsService.listDomains(requestHeaders);
+  const domains = await listDomainsForDashboard(requestHeaders);
   const { domainId } = await searchParams;
   const selected = domains.find((domain) => domain.id === domainId) ?? domains[0];
-  const agents = selected
-    ? await agentsService.listAgents(selected.id, requestHeaders)
-    : [];
-  const storedDefaultAgentId =
-    selected && agents.length > 0
-      ? await agentsService.getDefaultAgentId(selected.id, requestHeaders)
-      : null;
+  const { agents, defaultAgentId: storedDefaultAgentId } = selected
+    ? await agentsService.listAgentsWithDefault(selected.id, requestHeaders)
+    : { agents: [], defaultAgentId: null };
   const defaultAgentId = storedDefaultAgentId ?? agents[0]?.id ?? null;
 
   return (

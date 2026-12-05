@@ -109,6 +109,29 @@ export function createAgentsService(deps: {
         .orderBy(agents.createdAt);
     },
 
+    /** Lists agents and the chosen widget agent with one access check. */
+    listAgentsWithDefault: async (domainId: string, headers: Headers) => {
+      await requireDomainAccess(domainId, headers);
+
+      const [agentRows, defaultRows] = await Promise.all([
+        db
+          .select()
+          .from(agents)
+          .where(eq(agents.domainId, domainId))
+          .orderBy(agents.createdAt),
+        db
+          .select({ agentId: domainAgentDefaults.agentId })
+          .from(domainAgentDefaults)
+          .where(eq(domainAgentDefaults.domainId, domainId))
+          .limit(1),
+      ]);
+
+      return {
+        agents: agentRows,
+        defaultAgentId: defaultRows[0]?.agentId ?? null,
+      };
+    },
+
     /** Returns a single agent if the session user can reach its domain. */
     getAgent: async (domainId: string, agentId: string, headers: Headers) => {
       const agent = await requireAgentAccess(domainId, agentId, headers);
