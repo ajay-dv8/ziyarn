@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildDeltaStream,
   conversationListTitle,
+  createChatService,
   customerFacingAiErrorMessage,
   isUniqueViolation,
   mapConversationListRow,
@@ -67,6 +68,52 @@ describe("isUniqueViolation", () => {
     expect(isUniqueViolation(null)).toBe(false);
     expect(isUniqueViolation(new Error("boom"))).toBe(false);
     expect(isUniqueViolation({ code: "23503" })).toBe(false);
+  });
+});
+
+describe("countConversationsTodayForDomains", () => {
+  it("returns 0 without querying when there are no domains", async () => {
+    let selects = 0;
+    const chatService = createChatService({
+      db: {
+        select() {
+          selects += 1;
+          throw new Error("unexpected query");
+        },
+      } as never,
+    });
+
+    await expect(
+      chatService.countConversationsTodayForDomains([]),
+    ).resolves.toBe(0);
+    expect(selects).toBe(0);
+  });
+
+  it("returns the batched count", async () => {
+    const chatService = createChatService({
+      db: {
+        select() {
+          return {
+            from() {
+              return {
+                innerJoin() {
+                  return {
+                    where: async () => [{ count: 12 }],
+                  };
+                },
+              };
+            },
+          };
+        },
+      } as never,
+    });
+
+    await expect(
+      chatService.countConversationsTodayForDomains([
+        "domain-1",
+        "domain-2",
+      ]),
+    ).resolves.toBe(12);
   });
 });
 

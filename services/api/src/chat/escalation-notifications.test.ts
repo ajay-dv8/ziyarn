@@ -3,14 +3,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { escalateConversationToHuman, type ChatService } from "@repo/api/chat/server";
 import { sendTransactional } from "@repo/api/email/server";
-import {
-  ensureConversationEscalationNotification,
-  notifyConversationEscalated,
-} from "@repo/api/notifications/server";
+import { notifyConversationEscalatedMany } from "@repo/api/notifications/server";
 
 vi.mock("@repo/api/notifications/server", () => ({
-  notifyConversationEscalated: vi.fn(),
-  ensureConversationEscalationNotification: vi.fn(),
+  notifyConversationEscalatedMany: vi.fn(),
   markConversationNotificationsRead: vi.fn(),
 }));
 
@@ -90,22 +86,24 @@ describe("escalation notifications", () => {
       CONVERSATION_ID,
       "escalated",
     );
-    expect(notifyConversationEscalated).toHaveBeenCalledWith(
+    expect(notifyConversationEscalatedMany).toHaveBeenCalledWith(
       escalationDeps.db,
-      expect.objectContaining({
-        userId: OWNER_ID,
-        workspaceId: WORKSPACE_ID,
-        domainId: DOMAIN_ID,
-        conversationId: CONVERSATION_ID,
-        domainName: "Acme Support",
-        message: "Where is my order?",
-        reason: "model_unavailable",
-      }),
+      [
+        expect.objectContaining({
+          userId: OWNER_ID,
+          workspaceId: WORKSPACE_ID,
+          domainId: DOMAIN_ID,
+          conversationId: CONVERSATION_ID,
+          domainName: "Acme Support",
+          message: "Where is my order?",
+          reason: "model_unavailable",
+        }),
+      ],
+      "reopen",
     );
     expect(sendTransactional).toHaveBeenCalledWith(
       expect.objectContaining({ to: "owner@example.com" }),
     );
-    expect(ensureConversationEscalationNotification).not.toHaveBeenCalled();
   });
 
   it("repairs a missing notification without a second email or reopen", async () => {
@@ -113,13 +111,16 @@ describe("escalation notifications", () => {
 
     await escalateConversationToHuman(escalationDeps);
 
-    expect(ensureConversationEscalationNotification).toHaveBeenCalledTimes(1);
-    expect(notifyConversationEscalated).not.toHaveBeenCalled();
+    expect(notifyConversationEscalatedMany).toHaveBeenCalledWith(
+      escalationDeps.db,
+      expect.any(Array),
+      "ensure",
+    );
     expect(sendTransactional).not.toHaveBeenCalled();
   });
 
   it("still sends the email when notification storage fails", async () => {
-    vi.mocked(notifyConversationEscalated).mockRejectedValueOnce(
+    vi.mocked(notifyConversationEscalatedMany).mockRejectedValueOnce(
       new Error("notification insert failed"),
     );
     const { deps: escalationDeps, logger } = deps();
@@ -145,7 +146,7 @@ describe("escalation notifications", () => {
       escalateConversationToHuman(escalationDeps),
     ).resolves.toBeUndefined();
 
-    expect(notifyConversationEscalated).toHaveBeenCalledTimes(1);
+    expect(notifyConversationEscalatedMany).toHaveBeenCalledTimes(1);
     expect(logger.error).toHaveBeenCalledWith(
       expect.objectContaining({ conversationId: CONVERSATION_ID }),
       "escalation_email_failed",

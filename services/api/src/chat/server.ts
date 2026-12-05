@@ -25,9 +25,8 @@ import {
 } from "@repo/api/email/templates";
 import { sendTransactional } from "@repo/api/email/server";
 import {
-  ensureConversationEscalationNotification,
   markConversationNotificationsRead,
-  notifyConversationEscalated,
+  notifyConversationEscalatedMany,
 } from "@repo/api/notifications/server";
 import {
   clampWidgetVariantForPlan,
@@ -932,6 +931,27 @@ export function createChatService(deps: { db: Database }) {
       return updated;
     },
 
+    /** Total conversations created today across the given domains. */
+    countConversationsTodayForDomains: async (domainIds: string[]) => {
+      if (domainIds.length === 0) return 0;
+
+      const startOfDay = new Date();
+      startOfDay.setHours(0, 0, 0, 0);
+
+      const [row] = await db
+        .select({ count: count() })
+        .from(conversations)
+        .innerJoin(agents, eq(conversations.agentId, agents.id))
+        .where(
+          and(
+            inArray(agents.domainId, domainIds),
+            gte(conversations.createdAt, startOfDay),
+          ),
+        );
+
+      return row?.count ?? 0;
+    },
+
     /** Conversation count for a domain since local midnight (plan limit). */
     countDomainConversationsToday: async (domainId: string) => {
       const startOfDay = new Date();
@@ -1232,8 +1252,9 @@ export async function escalateConversationToHuman(deps: EscalateConversationDeps
       );
 
     try {
-      for (const recipient of recipients) {
-        const notificationInput = {
+      await notifyConversationEscalatedMany(
+        db,
+        recipients.map((recipient) => ({
           userId: recipient.userId,
           workspaceId: domainRow.workspaceId,
           domainId: domain.id,
@@ -1241,13 +1262,9 @@ export async function escalateConversationToHuman(deps: EscalateConversationDeps
           domainName: domainRow.domainName,
           message: visitorMessage?.content ?? null,
           reason: typeof reason === "string" ? reason : null,
-        };
-        if (wasEscalated) {
-          await ensureConversationEscalationNotification(db, notificationInput);
-        } else {
-          await notifyConversationEscalated(db, notificationInput);
-        }
-      }
+        })),
+        wasEscalated ? "ensure" : "reopen",
+      );
     } catch (notificationError) {
       logger.error(
         { err: notificationError, conversationId },
