@@ -21,8 +21,10 @@ export type Product = {
 };
 
 export function ProductsList({
+  domainId,
   products,
 }: {
+  domainId: string;
   products: Product[];
 }) {
   const [view, setView] = useState<"table" | "grid">("table");
@@ -56,9 +58,17 @@ export function ProductsList({
         </div>
       </div>
       {view === "table" ? (
-        <ProductTable products={products} onRefetch={refetch} />
+        <ProductTable
+          domainId={domainId}
+          products={products}
+          onRefetch={refetch}
+        />
       ) : (
-        <ProductGrid products={products} onRefetch={refetch} />
+        <ProductGrid
+          domainId={domainId}
+          products={products}
+          onRefetch={refetch}
+        />
       )}
     </div>
   );

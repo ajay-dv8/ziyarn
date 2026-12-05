@@ -38,9 +38,11 @@ import type { Product } from "./products-list";
 import { API_ROUTES } from "@/constants/routes";
 
 export function ProductGrid({
+  domainId,
   products,
   onRefetch,
 }: {
+  domainId: string;
   products: Product[];
   onRefetch: () => void;
 }) {
@@ -72,6 +74,18 @@ export function ProductGrid({
     return res.ok;
   }
 
+  async function bulkProducts(
+    action: "activate" | "deactivate" | "delete",
+    ids: string[],
+  ) {
+    const res = await fetch(API_ROUTES.products.root, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ domainId, ids, action }),
+    });
+    return res.ok;
+  }
+
   async function handleToggleActive(id: string) {
     const product = products.find((p) => p.id === id);
     if (!product) return;
@@ -96,22 +110,16 @@ export function ProductGrid({
   }
 
   async function handleBulkAction(action: "activate" | "deactivate" | "delete") {
-    setBulkBusy(true);
     const ids = Array.from(selected);
-    if (action === "delete") {
-      await Promise.all(ids.map(deleteProduct));
-    } else {
-      await Promise.all(
-        ids.map((id) => {
-          const product = products.find((p) => p.id === id);
-          if (!product) return Promise.resolve();
-          return patchProduct(id, { active: action === "activate" });
-        }),
-      );
-    }
-    setSelected(new Set());
+    if (ids.length === 0) return;
+
+    setBulkBusy(true);
+    const ok = await bulkProducts(action, ids);
     setBulkBusy(false);
-    onRefetch();
+    if (ok) {
+      setSelected(new Set());
+      onRefetch();
+    }
   }
 
   return (

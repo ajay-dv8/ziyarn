@@ -73,13 +73,10 @@ export default async function DashboardPage() {
     "free",
   );
   const limits = getPlanLimits(plan);
-  const conversationsToday = (
-    await Promise.all(
-      domains.map((domain) =>
-        chatService.countDomainConversationsToday(domain.id),
-      ),
-    )
-  ).reduce((sum, count) => sum + count, 0);
+  const conversationsToday =
+    await chatService.countConversationsTodayForDomains(
+      domains.map((domain) => domain.id),
+    );
 
   const stats = [
     {

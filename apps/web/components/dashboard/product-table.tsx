@@ -59,9 +59,11 @@ type Product = {
 const PAGE_SIZE = 10;
 
 export function ProductTable({
+  domainId,
   products,
   onRefetch,
 }: {
+  domainId: string;
   products: Product[];
   onRefetch: () => void;
 }) {
@@ -116,6 +118,18 @@ export function ProductTable({
     return res.ok;
   }
 
+  async function bulkProducts(
+    action: "activate" | "deactivate" | "delete",
+    ids: string[],
+  ) {
+    const res = await fetch(API_ROUTES.products.root, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ domainId, ids, action }),
+    });
+    return res.ok;
+  }
+
   async function handleToggleActive(id: string) {
     const matchedProduct = products.find((product) => product.id === id);
     if (!matchedProduct) return;
@@ -140,24 +154,16 @@ export function ProductTable({
   }
 
   async function handleBulkAction(action: "activate" | "deactivate" | "delete") {
-    setBulkBusy(true);
     const ids = Array.from(selected);
-    if (action === "delete") {
-      await Promise.all(ids.map(deleteProduct));
-    } else {
-      await Promise.all(
-        ids.map((id) => {
-          const foundProduct = products.find((product) => product.id === id);
-          if (!foundProduct) return Promise.resolve();
-          return patchProduct(id, {
-            active: action === "activate",
-          });
-        }),
-      );
-    }
-    setSelected(new Set());
+    if (ids.length === 0) return;
+
+    setBulkBusy(true);
+    const ok = await bulkProducts(action, ids);
     setBulkBusy(false);
-    onRefetch();
+    if (ok) {
+      setSelected(new Set());
+      onRefetch();
+    }
   }
 
   return (

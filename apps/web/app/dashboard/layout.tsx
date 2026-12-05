@@ -22,8 +22,10 @@ import { NotificationBell } from "@/components/dashboard/notification-bell";
 import { WorkspaceSwitcher } from "@/components/dashboard/workspace-switcher";
 import { APP_ROUTES } from "@/constants/routes";
 import { authService } from "@/services/auth-service";
-import { domainsService } from "@/services/domains-service";
-import { workspaceService } from "@/services/workspace-service";
+import {
+  listDomainsForDashboard,
+  listWorkspacesForDashboard,
+} from "@/services/dashboard-data";
 
 export default async function DashboardLayout({
   children,
@@ -52,15 +54,17 @@ export default async function DashboardLayout({
     redirect(`${APP_ROUTES.ACCEPT_INVITE}?token=${pendingInviteToken}`);
   }
 
-  const [domains, workspaces, plan] = await Promise.all([
-    domainsService.listDomains(requestHeaders),
-    workspaceService.listWorkspaces(requestHeaders),
-    workspaceService.getActiveWorkspacePlan(requestHeaders),
+  const [domains, workspaces] = await Promise.all([
+    listDomainsForDashboard(requestHeaders),
+    listWorkspacesForDashboard(requestHeaders),
   ]);
   const activeWorkspaceId = pickActiveWorkspaceId(
     workspaces.map((workspace) => workspace.id),
     readActiveWorkspaceCookie(requestHeaders),
   );
+  const plan =
+    workspaces.find((workspace) => workspace.id === activeWorkspaceId)?.plan ??
+    "free";
   const workspaceSummaries = workspaces.map((workspace) => ({
     id: workspace.id,
     name: workspace.name,
