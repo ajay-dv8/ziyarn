@@ -43,6 +43,7 @@ import {
   sendMessageSchema,
   type SendMessageInput,
 } from "@repo/api/chat/schemas";
+import type { ChatMessageSubscription } from "@repo/api/chat/broker";
 import type { PortalService } from "@repo/api/portal/server";
 import type { ReadKnowledgeService } from "@repo/api/knowledge/read-server";
 import { isProductPageUrl } from "@repo/api/products/url";
@@ -304,20 +305,27 @@ export function systemPromptFor(
 /** SSE delta stream constants. */
 const DELTA_INTERVAL_MS = 1000;
 const DELTA_MAX_WAIT_MS = 8000;
+/** With a broker, polling only covers missed notifications. */
+const DELTA_BROKER_FALLBACK_MS = 5000;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
  * SSE delta stream: pushes messages after `since` as they appear, then closes
  * after ~8s. Holding the stream open lets the client receive several messages
- * without reconnecting after each one. No broker needed.
+ * without reconnecting after each one. With a broker, the loop wakes on a
+ * notification and only polls as a fallback.
  */
 export function buildDeltaStream(
   listMessagesSince: (id: string, since: Date, sender?: "owner") => Promise<unknown[]>,
   conversationId: string,
   since: Date,
   senderFilter: "owner" | undefined,
-  options: { maxWaitMs?: number; intervalMs?: number } = {},
+  options: {
+    maxWaitMs?: number;
+    intervalMs?: number;
+    subscribe?: (conversationId: string) => ChatMessageSubscription;
+  } = {},
 ) {
   const maxWaitMs = options.maxWaitMs ?? DELTA_MAX_WAIT_MS;
   const intervalMs = options.intervalMs ?? DELTA_INTERVAL_MS;
@@ -333,6 +341,7 @@ export function buildDeltaStream(
       const start = Date.now();
       const sentIds = new Set<string>();
       let cursor = since;
+      const subscription = options.subscribe?.(conversationId) ?? null;
       try {
         for (;;) {
           // Ask from the advanced cursor, not the original `since`, so each
@@ -366,12 +375,19 @@ export function buildDeltaStream(
             });
             break;
           }
-          await sleep(intervalMs);
+
+          if (subscription) {
+            const remaining = Math.max(1, maxWaitMs - (Date.now() - start));
+            await subscription.wait(Math.min(intervalMs, remaining));
+          } else {
+            await sleep(intervalMs);
+          }
         }
       } catch (error) {
         console.error({ err: error }, "delta_stream_failed");
         send({ type: "error", code: "DELTA_ERROR", message: "Delta stream failed" });
       } finally {
+        subscription?.close();
         controller.close();
       }
     },
@@ -461,7 +477,13 @@ export function mapConversationListRow(row: ConversationListQueryRow) {
  * visitor. No session user here — the caller (chat API route) authenticates
  * the domain via embed secret and enforces plan limits.
  */
-export function createChatService(deps: { db: Database }) {
+export function createChatService(deps: {
+  db: Database;
+  /** Wake other instances' SSE streams after a message insert. */
+  publishMessage?: (conversationId: string) => void;
+  /** Subscribe an SSE stream to message notifications. */
+  subscribeToMessages?: (conversationId: string) => ChatMessageSubscription;
+}) {
   const { db } = deps;
 
   const requireConversation = async (id: string) => {
@@ -894,6 +916,7 @@ export function createChatService(deps: { db: Database }) {
         .set({ updatedAt: new Date() })
         .where(eq(conversations.id, id));
       await markNotificationsReadQuietly(db, userId, id);
+      deps.publishMessage?.(id);
       return created;
     },
 
@@ -1041,6 +1064,7 @@ export function createChatService(deps: { db: Database }) {
         .set({ updatedAt: new Date() })
         .where(eq(conversations.id, conversationId));
 
+      deps.publishMessage?.(conversationId);
       return row;
     },
 
@@ -1132,6 +1156,12 @@ export function createChatService(deps: { db: Database }) {
         conversationId,
         since,
         senderFilter,
+        deps.subscribeToMessages
+          ? {
+              subscribe: deps.subscribeToMessages,
+              intervalMs: DELTA_BROKER_FALLBACK_MS,
+            }
+          : {},
       );
     },
   };

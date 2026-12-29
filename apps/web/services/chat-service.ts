@@ -3,9 +3,14 @@ import { createChatService } from "@repo/api/chat";
 
 import { db } from "@repo/database";
 
+import { chatMessageBroker } from "../lib/chat-broker";
 import { logger } from "../lib/logger";
 
-export const chatService = createChatService({ db });
+export const chatService = createChatService({
+  db,
+  publishMessage: chatMessageBroker?.publish,
+  subscribeToMessages: chatMessageBroker?.subscribe,
+});
 
 const GEMINI_BASE_URL =
   process.env.GEMINI_BASE_URL ??

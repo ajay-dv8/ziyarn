@@ -16,6 +16,12 @@ export {
 
 export type { ChatService } from "@repo/api/chat/server";
 
+export { createChatMessageBroker } from "@repo/api/chat/broker";
+export type {
+  ChatMessageBroker,
+  ChatMessageSubscription,
+} from "@repo/api/chat/broker";
+
 export { createToolExecutor } from "@repo/api/chat/tool-executor";
 
 export {

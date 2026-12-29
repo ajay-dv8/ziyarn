@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   buildDeltaStream,
@@ -514,5 +514,44 @@ describe("buildDeltaStream", () => {
     expect((body.match(/"id":"message-1"/g) ?? [])).toHaveLength(1);
     expect((body.match(/"id":"message-2"/g) ?? [])).toHaveLength(1);
     expect(body).toContain('"cursor":"2026-01-01T00:00:06.000Z"');
+  });
+
+  it("wakes on a broker notification instead of waiting for the poll interval", async () => {
+    let calls = 0;
+    let waits = 0;
+    const close = vi.fn();
+
+    const response = buildDeltaStream(
+      async () => {
+        calls += 1;
+        return calls === 2
+          ? [{ id: "message-1", createdAt: new Date("2026-01-01T00:00:05.000Z") }]
+          : [];
+      },
+      "conversation-1",
+      new Date("2026-01-01T00:00:00.000Z"),
+      "owner",
+      {
+        maxWaitMs: 30,
+        // Long enough that polling alone would hang this test.
+        intervalMs: 10_000,
+        subscribe: () => ({
+          wait: (timeoutMs) => {
+            waits += 1;
+            if (waits <= 2) return Promise.resolve();
+            return new Promise((resolve) =>
+              setTimeout(resolve, Math.min(timeoutMs, 1)),
+            );
+          },
+          close,
+        }),
+      },
+    );
+
+    const body = await response.text();
+
+    expect(calls).toBeGreaterThanOrEqual(2);
+    expect(body).toContain('"id":"message-1"');
+    expect(close).toHaveBeenCalledOnce();
   });
 });

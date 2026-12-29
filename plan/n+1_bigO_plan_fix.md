@@ -1,6 +1,6 @@
 # N+1 and Big-O Fix Plan
 
-Status: in progress. P0-1 through P0-5 are implemented. P1-1 is implemented. P1-2 is implemented, including batched Postgres/MySQL driver introspection behind `DATASOURCES_BATCH_INTROSPECTION`. P1-3 is implemented. P1-4 is implemented for the hot paths: single-join access/plan, agents page, layout plan reuse, dashboard request cache for domains/workspaces/plan, and domains-detail reuse. A dashboard request now runs 4 data statements plus 2 auth session lookups; session/`findWorkspaceRole` caching is deferred because it would save one lookup and carries auth risk.
+Status: in progress. P0-1 through P0-5 are implemented. P1-1 is implemented. P1-2 is implemented, including batched Postgres/MySQL driver introspection behind `DATASOURCES_BATCH_INTROSPECTION`. P1-3 is implemented. P1-4 is implemented for the hot paths: single-join access/plan, agents page, layout plan reuse, dashboard request cache for domains/workspaces/plan, and domains-detail reuse. A dashboard request now runs 4 data statements plus 2 auth session lookups; session/`findWorkspaceRole` caching is deferred because it would save one lookup and carries auth risk. P2-1 (analytics/usage), P2-2 (email concurrency), and P2-3 (rare team loops) are implemented. The SSE broker is implemented behind `CHAT_SSE_BROKER=1` + `DATABASE_DIRECT_URL`, with polling as the default and fallback; the 5k load test is still pending.
 Scope: `services/api/src`, `apps/web`, `apps/admin`, `packages/database`.
 Baseline: Neon is accessed through `neon-http` (`packages/database/src/index.ts`), so every query is an HTTP round trip. O(N) queries is much more expensive here than in a pooled Postgres app.
 
@@ -107,7 +107,7 @@ At 5,000 concurrent streams: ~20,000 queries/sec, mostly returning nothing.
 
 For 5,000 concurrent users, polling is still not enough. Replace it with Redis/Upstash pub/sub or Postgres `LISTEN/NOTIFY` through a persistent connection, and fan out to SSE clients. The current “no broker needed” design works for small scale, not 5k.
 
-**Load-test decision (2026-12-03):** deferred. Production baseline is 8 domains, 46 conversations, 255 messages total, with 11 messages and 2 active conversations in the last 24 hours. That is far below the point where a 1-second poll matters, and the new interval is acceptable for human replies. Revisit the broker when sustained concurrent SSE streams approach ~100, or when delta polling dominates database CPU. A synthetic 500/1,000-stream test now would mostly test the test harness and burn Neon resources, not represent real traffic.
+**Load-test decision (2026-12-03):** deferred at the time; production baseline was 8 domains, 46 conversations, 255 messages total, with 11 messages and 2 active conversations in the last 24 hours. **Update (2026-12-06):** the broker is implemented behind `CHAT_SSE_BROKER=1` + `DATABASE_DIRECT_URL`, polling remains the default and fallback, and the 5k load test is still pending. Enable it only after the load test and a staged rollout.
 
 **Correctness tests**
 
@@ -655,6 +655,8 @@ Remove the cache wrapper or switch callers back to the uncached methods. No data
 
 #### P2-1. Analytics runs 10 independent queries sequentially
 
+**Status: implemented.** Analytics runs all ten reads in one `Promise.all`; usage runs its three counts and the plan lookup together. Results and ordering are unchanged.
+
 **Where:** `services/api/src/analytics/server.ts:115-326`
 
 Conversations, leads, bookings, payments, booking statuses, booking status rows, conversation status rows, payment status rows, top products, and campaigns are all independent. They run one after another, so p95 latency is the sum of 10 round trips.
@@ -675,6 +677,8 @@ Conversations, leads, bookings, payments, booking statuses, booking status rows,
 ---
 
 #### P2-2. Email campaign processing is per-recipient
+
+**Status: implemented.** Recipient sends run with bounded concurrency (5) and status writes are batched: one `UPDATE ... FROM jsonb_to_recordset` for sent rows and one `inArray` update for failed rows. Campaign claiming stays sequential, so a retry cannot double-send. `mapWithConcurrency` is unit-tested for the bound, order, empty input, and error propagation.
 
 **Where**
 
@@ -697,12 +701,14 @@ For each recipient: send one email, then update one row. For each campaign: clai
 
 #### P2-3. Rare per-team loops
 
+**Status: implemented.** Member removal now writes all new team memberships in one insert (`ON CONFLICT DO UPDATE`) and moves all owned teams in one update. Account deletion joins teams to their workspace owners, inserts all memberships in one statement, then updates teams grouped by distinct owner (normally one). The write order is unchanged: membership exists before ownership moves. Service tests cover single-team transfer, multi-team transfer, workspace-owner reassignment, and the existing deletion blockers.
+
 **Where**
 
 - `services/api/src/workspaces/server.ts:799-829` — 3 queries per owned team on member removal.
 - `services/api/src/workspaces/account-deletion.ts:40-73` — 3 queries per owned team.
 
-These are rare operations. Batch them only if team counts grow or deletion becomes slow. Use one `INSERT ... SELECT`/`ON CONFLICT` plus one `UPDATE ... WHERE id IN (...)`.
+These operations stayed rare, but the loop was removed so cost no longer scales with team count. The batched writes use one `INSERT ... ON CONFLICT` plus one `UPDATE ... WHERE id IN (...)` (or one per distinct workspace owner on account deletion).
 
 **Correctness tests**
 
@@ -886,6 +892,8 @@ Do not use `unstable_cache` for per-user data. Request cache must not outlive th
    - Postgres `LISTEN/NOTIFY` via a persistent connection.
 7. Keep polling as a fallback behind an environment flag until the broker is stable.
 
+Implemented (2026-12-06): Postgres `LISTEN/NOTIFY`. `pg_notify` runs over the pooled HTTP connection; the listener uses `DATABASE_DIRECT_URL` (unpooled) and fans out to local streams. `CHAT_SSE_BROKER=1` enables it; without both variables the service keeps polling. The listener closes after 60s idle. Load test and staged enablement remain.
+
 Do not switch to a broker and remove polling in the same change. Keep a rollback path.
 
 ### Phase 6 — Parallelize independent reads
@@ -902,7 +910,7 @@ Watch connection pressure. If Neon HTTP struggles with 10 parallel queries, cons
 
 1. Email: bounded concurrency + batch status updates; then queue if needed.
 2. Driver introspection: batch columns queries; approximate row counts.
-3. Workspace member removal / account deletion: batch only if needed.
+3. Workspace member removal / account deletion: batched (one membership insert, one team update per distinct owner).
 4. Remove old methods and dead code after one stable release.
 
 ---
@@ -1095,14 +1103,20 @@ No destructive migration is needed for any of these fixes.
 
 ### P2
 
-- [ ] Analytics `Promise.all` or CTE.
-- [ ] Usage `Promise.all`.
-- [ ] Billing/settings parallelization.
-- [ ] Email bounded concurrency + batch status updates.
+- [x] Analytics `Promise.all` or CTE.
+  - Done: all ten reads start together after the access check; series/status/totals mapping is unchanged.
+- [x] Usage `Promise.all`.
+  - Done: the three counts and the plan lookup run together.
+- [x] Billing/settings parallelization.
+  - Done: billing fetches access, plan, and the owner's subscription together; settings fetches settings, AI config, and subscription together. Billing still hides subscription data from non-owners.
+- [x] Email bounded concurrency + batch status updates.
+  - Done: `mapWithConcurrency` caps sends at 5; sent rows update in one `jsonb_to_recordset` statement, failed rows in one `inArray` update. Campaign claims stay sequential.
 - [x] Driver introspection batching.
   - Done: Postgres/MySQL load columns in one `information_schema.columns` query and exact counts in one `UNION ALL` statement, with legacy per-table fallback and `DATASOURCES_BATCH_INTROSPECTION=0` as the kill switch. MongoDB stays per-collection.
-- [ ] Workspace member removal/account deletion batching (if needed).
+- [x] Workspace member removal/account deletion batching (if needed).
+  - Done: member removal writes all owner memberships in one `INSERT ... ON CONFLICT DO UPDATE` and moves all teams in one `UPDATE ... WHERE id IN (...)`. Account deletion joins teams to workspace owners, inserts memberships once, then updates teams grouped by distinct owner. Membership is written before ownership moves; tests cover both paths.
 - [ ] SSE broker for 5k concurrent streams.
+  - Implemented behind `CHAT_SSE_BROKER=1` + `DATABASE_DIRECT_URL`, with polling as the default/fallback. Unit tests cover wake routing and fallback timeouts; LISTEN/NOTIFY was verified against the disposable Neon branch. The 100/500/1,000/5,000-stream load test and staged enablement are still pending, so the item stays unchecked.
 - [ ] Remove old methods after one stable release.
 
 ---

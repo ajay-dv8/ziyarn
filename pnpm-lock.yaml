@@ -118,6 +118,9 @@ importers:
       '@gsap/react':
         specifier: ^2.1.2
         version: 2.1.2(gsap@3.15.1)(react@19.2.8)
+      '@neondatabase/serverless':
+        specifier: ^1.0.3
+        version: 1.1.0
       '@opentelemetry/api':
         specifier: ^1.9.1
         version: 1.9.1

@@ -3,6 +3,8 @@
   "ui": "tui",
   "globalEnv": [
     "DATABASE_URL",
+    "DATABASE_DIRECT_URL",
+    "CHAT_SSE_BROKER",
     "BETTER_AUTH_SECRET",
     "IDENTITY_TOKEN_SECRET",
     "DATASOURCES_BATCH_INTROSPECTION",
