@@ -33,44 +33,55 @@ function formatWorkspaceNames(names: string[]): string {
  */
 async function reassignOwnedTeams(db: Database, userId: string): Promise<void> {
   const ownedTeams = await db
-    .select({ id: teams.id, workspaceId: teams.workspaceId })
+    .select({
+      id: teams.id,
+      ownerId: workspaces.ownerId,
+    })
     .from(teams)
+    .innerJoin(workspaces, eq(teams.workspaceId, workspaces.id))
     .where(eq(teams.ownerId, userId));
 
-  for (const team of ownedTeams) {
-    const [workspace] = await db
-      .select({ ownerId: workspaces.ownerId })
-      .from(workspaces)
-      .where(eq(workspaces.id, team.workspaceId))
-      .limit(1);
-    if (!workspace) continue;
-    if (workspace.ownerId === userId) {
-      throw new AccountDeletionBlockedError(
-        "ACCOUNT_DELETION_BLOCKED",
-        "Transfer ownership of your workspaces before deleting your account.",
-      );
-    }
+  if (ownedTeams.length === 0) return;
 
-    // Add the workspace owner to the team before moving ownership. If the
-    // second write fails, deletion is refused and a retry finishes the job
-    // without leaving the team owned by someone with no team membership.
-    await db
-      .insert(teamMembers)
-      .values({
-        teamId: team.id,
-        userId: workspace.ownerId,
-        role: "owner",
-      })
-      .onConflictDoUpdate({
-        target: [teamMembers.teamId, teamMembers.userId],
-        set: { role: "owner" },
-      });
-
-    await db
-      .update(teams)
-      .set({ ownerId: workspace.ownerId, updatedAt: new Date() })
-      .where(eq(teams.id, team.id));
+  if (ownedTeams.some((team) => team.ownerId === userId)) {
+    throw new AccountDeletionBlockedError(
+      "ACCOUNT_DELETION_BLOCKED",
+      "Transfer ownership of your workspaces before deleting your account.",
+    );
   }
+
+  // Add every workspace owner to their team before moving ownership. If the
+  // second write fails, deletion is refused and a retry finishes the job
+  // without leaving a team owned by someone with no team membership.
+  await db
+    .insert(teamMembers)
+    .values(
+      ownedTeams.map((team) => ({
+        teamId: team.id,
+        userId: team.ownerId,
+        role: "owner" as const,
+      })),
+    )
+    .onConflictDoUpdate({
+      target: [teamMembers.teamId, teamMembers.userId],
+      set: { role: "owner" },
+    });
+
+  // One update per distinct workspace owner, normally a single statement.
+  const teamIdsByOwner = new Map<string, string[]>();
+  for (const team of ownedTeams) {
+    const teamIds = teamIdsByOwner.get(team.ownerId) ?? [];
+    teamIds.push(team.id);
+    teamIdsByOwner.set(team.ownerId, teamIds);
+  }
+  await Promise.all(
+    [...teamIdsByOwner].map(([ownerId, teamIds]) =>
+      db
+        .update(teams)
+        .set({ ownerId, updatedAt: new Date() })
+        .where(inArray(teams.id, teamIds)),
+    ),
+  );
 }
 
 /**

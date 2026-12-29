@@ -808,37 +808,33 @@ export function createWorkspaceService(deps: {
             ),
           );
 
-        for (const ownedTeam of ownedTeams) {
-          const [ownerMembership] = await db
-            .select()
-            .from(teamMembers)
-            .where(
-              and(
-                eq(teamMembers.teamId, ownedTeam.id),
-                eq(teamMembers.userId, workspace.ownerId),
-              ),
+        if (ownedTeams.length > 0) {
+          // Give the workspace owner membership on every team first, then move
+          // ownership. A failed insert leaves ownership with the departing
+          // member, never with a non-member.
+          await db
+            .insert(teamMembers)
+            .values(
+              ownedTeams.map((ownedTeam) => ({
+                teamId: ownedTeam.id,
+                userId: workspace.ownerId,
+                role: "owner" as const,
+              })),
             )
-            .limit(1);
-
-          if (ownerMembership) {
-            await db
-              .update(teamMembers)
-              .set({ role: "owner" })
-              .where(eq(teamMembers.id, ownerMembership.id));
-          } else {
-            await db.insert(teamMembers).values({
-              teamId: ownedTeam.id,
-              userId: workspace.ownerId,
-              role: "owner",
+            .onConflictDoUpdate({
+              target: [teamMembers.teamId, teamMembers.userId],
+              set: { role: "owner" },
             });
-          }
 
-          // Move ownership after the workspace owner has team access, so a
-          // failed insert cannot leave the team owned by a non-member.
           await db
             .update(teams)
             .set({ ownerId: workspace.ownerId, updatedAt: new Date() })
-            .where(eq(teams.id, ownedTeam.id));
+            .where(
+              inArray(
+                teams.id,
+                ownedTeams.map((ownedTeam) => ownedTeam.id),
+              ),
+            );
         }
 
         await db

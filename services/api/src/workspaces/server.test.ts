@@ -17,11 +17,18 @@ import { createWorkspaceService, WorkspaceServiceError } from "@repo/api/workspa
  */
 type TableRows = unknown[] | unknown[][]
 
+type Mutation = {
+  kind: "insert" | "update"
+  table: string
+  values: unknown
+}
+
 function createFakeDb(
   results: Record<string, TableRows>,
   options: { executeError?: Error } = {},
 ) {
   const cursors = new Map<string, number>()
+  const mutations: Mutation[] = []
 
   const rowsFor = (table: unknown): unknown[] => {
     if (!table || typeof table !== "object") return []
@@ -39,8 +46,9 @@ function createFakeDb(
     return registered as unknown[]
   }
 
-  const makeQuery = (rows: unknown[] = []) => {
+  const makeQuery = (rows: unknown[] = [], tableName = "") => {
     let current = rows
+    let currentTable = tableName
     const proxy = new Proxy(
       {},
       {
@@ -54,6 +62,19 @@ function createFakeDb(
           if (prop === "from" || prop === "update" || prop === "insert" || prop === "delete") {
             return (table: unknown) => {
               current = rowsFor(table)
+              currentTable = getTableName(table as never)
+              return proxy
+            }
+          }
+          if (prop === "values") {
+            return (values: unknown) => {
+              mutations.push({ kind: "insert", table: currentTable, values })
+              return proxy
+            }
+          }
+          if (prop === "set") {
+            return (values: unknown) => {
+              mutations.push({ kind: "update", table: currentTable, values })
               return proxy
             }
           }
@@ -67,14 +88,15 @@ function createFakeDb(
 
   const api = {
     select: () => makeQuery(),
-    insert: (table: unknown) => makeQuery(rowsFor(table)),
-    update: (table: unknown) => makeQuery(rowsFor(table)),
-    delete: (table: unknown) => makeQuery(rowsFor(table)),
+    insert: (table: unknown) => makeQuery(rowsFor(table), getTableName(table as never)),
+    update: (table: unknown) => makeQuery(rowsFor(table), getTableName(table as never)),
+    delete: (table: unknown) => makeQuery(rowsFor(table), getTableName(table as never)),
     transaction: async (fn: (tx: unknown) => unknown) => fn(api),
     execute: async () => {
       if (options.executeError) throw options.executeError
       return { rows: [] }
     },
+    mutations,
   }
 
   return api
@@ -198,6 +220,51 @@ describe("workspace service permissions", () => {
     await expect(
       service.removeMember("ws-1", "membership-2", new Headers()),
     ).resolves.toBeUndefined()
+  })
+
+  it("hands a departing member's teams to the workspace owner in one batch", async () => {
+    const db = createFakeDb({
+      workspace_members: [
+        [membership("owner", OWNER_ID)],
+        [membership("member", MEMBER_ID)],
+      ],
+      workspaces: [[{ id: "ws-1", name: "Acme", ownerId: OWNER_ID }]],
+      teams: [
+        [{ id: "team-1" }, { id: "team-2" }],
+        [{ id: "team-1" }, { id: "team-2" }],
+      ],
+    })
+    const service = createWorkspaceService({
+      db: db as never,
+      getSession: async () => ({ user: { id: OWNER_ID } }),
+    })
+
+    await expect(
+      service.removeMember("ws-1", "membership-2", new Headers()),
+    ).resolves.toBeUndefined()
+
+    expect(db.mutations).toContainEqual({
+      kind: "insert",
+      table: "team_members",
+      values: [
+        { teamId: "team-1", userId: OWNER_ID, role: "owner" },
+        { teamId: "team-2", userId: OWNER_ID, role: "owner" },
+      ],
+    })
+    expect(db.mutations).toContainEqual({
+      kind: "update",
+      table: "teams",
+      values: { ownerId: OWNER_ID, updatedAt: expect.any(Date) },
+    })
+
+    const membershipInsert = db.mutations.findIndex(
+      (mutation) => mutation.kind === "insert",
+    )
+    const ownershipUpdate = db.mutations.findIndex(
+      (mutation) => mutation.kind === "update" && mutation.table === "teams",
+    )
+    expect(membershipInsert).toBeGreaterThanOrEqual(0)
+    expect(membershipInsert).toBeLessThan(ownershipUpdate)
   })
 
   it("stops an admin from removing a peer admin", async () => {

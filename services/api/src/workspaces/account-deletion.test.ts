@@ -7,9 +7,16 @@ import {
 
 type TableRows = unknown[] | unknown[][];
 
+type Mutation = {
+  kind: "insert" | "update";
+  table: string;
+  values: unknown;
+};
+
 /** Minimal drizzle stand-in: each table answers with its queued rows. */
 function createFakeDb(results: Record<string, TableRows>) {
   const cursors = new Map<string, number>();
+  const mutations: Mutation[] = [];
 
   const rowsFor = (table: unknown): unknown[] => {
     if (!table || typeof table !== "object") return [];
@@ -27,8 +34,9 @@ function createFakeDb(results: Record<string, TableRows>) {
     return registered as unknown[];
   };
 
-  const makeQuery = (rows: unknown[] = []) => {
+  const makeQuery = (rows: unknown[] = [], tableName = "") => {
     let current = rows;
+    let currentTable = tableName;
     const proxy = new Proxy(
       {},
       {
@@ -47,6 +55,19 @@ function createFakeDb(results: Record<string, TableRows>) {
           ) {
             return (table: unknown) => {
               current = rowsFor(table);
+              currentTable = getTableName(table as never);
+              return proxy;
+            };
+          }
+          if (prop === "values") {
+            return (values: unknown) => {
+              mutations.push({ kind: "insert", table: currentTable, values });
+              return proxy;
+            };
+          }
+          if (prop === "set") {
+            return (values: unknown) => {
+              mutations.push({ kind: "update", table: currentTable, values });
               return proxy;
             };
           }
@@ -59,8 +80,9 @@ function createFakeDb(results: Record<string, TableRows>) {
 
   return {
     select: () => makeQuery(),
-    update: (table: unknown) => makeQuery(rowsFor(table)),
-    insert: (table: unknown) => makeQuery(rowsFor(table)),
+    update: (table: unknown) => makeQuery(rowsFor(table), getTableName(table as never)),
+    insert: (table: unknown) => makeQuery(rowsFor(table), getTableName(table as never)),
+    mutations,
   };
 }
 
@@ -113,14 +135,62 @@ describe("account deletion", () => {
 
   it("hands an owned team to the workspace owner", async () => {
     const db = createFakeDb({
-      workspaces: [[], [{ ownerId: "owner-2" }]],
+      workspaces: [[]],
       subscriptions: [[]],
-      teams: [[{ id: "team-1", workspaceId: "ws-1" }]],
-      team_members: [[]],
+      teams: [[{ id: "team-1", workspaceId: "ws-1", ownerId: "owner-2" }]],
     });
 
     await expect(
       prepareAccountDeletion(db as never, USER_ID),
     ).resolves.toBeUndefined();
+
+    expect(db.mutations).toContainEqual({
+      kind: "insert",
+      table: "team_members",
+      values: [{ teamId: "team-1", userId: "owner-2", role: "owner" }],
+    });
+    expect(db.mutations).toContainEqual({
+      kind: "update",
+      table: "teams",
+      values: { ownerId: "owner-2", updatedAt: expect.any(Date) },
+    });
+
+    const membershipInsert = db.mutations.findIndex(
+      (mutation) => mutation.kind === "insert",
+    );
+    const ownershipUpdate = db.mutations.findIndex(
+      (mutation) => mutation.kind === "update" && mutation.table === "teams",
+    );
+    expect(membershipInsert).toBeGreaterThanOrEqual(0);
+    expect(membershipInsert).toBeLessThan(ownershipUpdate);
+  });
+
+  it("batches multiple teams into one membership insert and one update per owner", async () => {
+    const db = createFakeDb({
+      workspaces: [[]],
+      subscriptions: [[]],
+      teams: [
+        [
+          { id: "team-1", workspaceId: "ws-1", ownerId: "owner-2" },
+          { id: "team-2", workspaceId: "ws-1", ownerId: "owner-2" },
+          { id: "team-3", workspaceId: "ws-2", ownerId: "owner-3" },
+        ],
+      ],
+    });
+
+    await expect(
+      prepareAccountDeletion(db as never, USER_ID),
+    ).resolves.toBeUndefined();
+
+    const inserts = db.mutations.filter(
+      (mutation) => mutation.kind === "insert",
+    );
+    expect(inserts).toHaveLength(1);
+    expect(inserts[0]?.values).toHaveLength(3);
+
+    const teamUpdates = db.mutations.filter(
+      (mutation) => mutation.kind === "update" && mutation.table === "teams",
+    );
+    expect(teamUpdates).toHaveLength(2);
   });
 });
