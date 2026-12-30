@@ -189,6 +189,42 @@ test.afterAll(async () => {
   }
 });
 
+test("owner sees real overview data and can change domain and range", async ({
+  browser,
+}) => {
+  const { context, page } = await signIn(browser, users.owner.email);
+  const pageErrors: Error[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error));
+  try {
+    await page.goto(`${baseURL}/dashboard`);
+    await expect(page.getByRole("heading", { name: "Overview" })).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "Recent domains" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: /Resolution rate/ }),
+    ).toBeVisible();
+
+    const domainSelect = page.getByLabel("Selected domain");
+    await expect(domainSelect.locator("option:checked")).toHaveText(
+      domainOneName,
+    );
+
+    await page.getByRole("link", { name: "Last 7 days" }).click();
+    await expect(page).toHaveURL(/range=7/);
+    await expect(page.getByText(/Last 7 days/).first()).toBeVisible();
+
+    await domainSelect.selectOption({ label: domainTwoName });
+    await expect(domainSelect.locator("option:checked")).toHaveText(
+      domainTwoName,
+    );
+    await expect(page).toHaveURL(/domainId=/);
+    expect(pageErrors).toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
+
 test("owner sees both domains, can reply, and can manage billing", async ({
   browser,
 }) => {

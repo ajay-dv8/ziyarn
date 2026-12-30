@@ -2,45 +2,50 @@ import type { Metadata } from "next";
 import { headers } from "next/headers";
 import Link from "next/link";
 
-import { getPlanLimits, PLAN_DISPLAY_NAMES, type Plan } from "@repo/api/plans";
-import { Badge } from "@repo/ui/components/badge";
+import { PLAN_DISPLAY_NAMES } from "@repo/api/plans";
+import {
+  pickActiveWorkspaceId,
+  readActiveWorkspaceCookie,
+} from "@repo/api/workspaces/active-cookie";
 import { Button } from "@repo/ui/components/button";
 import {
   Card,
   CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
 } from "@repo/ui/components/card";
-import {
-  ArrowRight,
-  BookOpen,
-  Bot,
-  Globe,
-  MessagesSquare,
-  Sparkles,
-  Zap,
-} from "lucide-react";
+import { ArrowRight, Globe } from "lucide-react";
 
+import { OverviewDashboard } from "@/components/dashboard/overview-dashboard";
 import { APP_ROUTES } from "@/constants/routes";
-import { DomainLogo } from "@/components/domains/domain-logo";
+import { parseDashboardRange } from "@/lib/dashboard-overview";
+import { analyticsService } from "@/services/analytics-service";
 import { chatService } from "@/services/chat-service";
-import { domainsService } from "@/services/domains-service";
+import {
+  listDomainsForDashboard,
+  listWorkspacesForDashboard,
+} from "@/services/dashboard-data";
+import { usageService } from "@/services/usage-service";
 
 export const metadata: Metadata = {
   title: "Overview",
 };
 
-const PLAN_RANK: Record<Plan, number> = {
-  free: 0,
-  standard: 1,
-  pro: 2,
-  ultimate: 3,
-  custom: 4,
-};
+function displayPlanName(plan: string): string {
+  return (
+    (PLAN_DISPLAY_NAMES as Record<string, string>)[plan] ?? plan
+  );
+}
 
-export default async function DashboardPage() {
-  const domains = await domainsService.listDomains(await headers());
+export default async function DashboardPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ domainId?: string; range?: string }>;
+}) {
+  const requestHeaders = await headers();
+  const [domains, workspaces, params] = await Promise.all([
+    listDomainsForDashboard(requestHeaders),
+    listWorkspacesForDashboard(requestHeaders),
+    searchParams,
+  ]);
 
   if (domains.length === 0) {
     return (
@@ -67,165 +72,42 @@ export default async function DashboardPage() {
     );
   }
 
-  const plan = domains.reduce<Plan>(
-    (best, domain) =>
-      PLAN_RANK[domain.plan] > PLAN_RANK[best] ? domain.plan : best,
-    "free",
-  );
-  const limits = getPlanLimits(plan);
-  const conversationsToday =
-    await chatService.countConversationsTodayForDomains(
-      domains.map((domain) => domain.id),
-    );
+  const selectedDomain =
+    domains.find((domain) => domain.id === params.domainId) ?? domains[0];
+  if (!selectedDomain) return null;
 
-  const stats = [
-    {
-      label: "Domains",
-      value: String(domains.length),
-      sub: `of ${limits.maxDomains} allowed`,
-      icon: Globe,
-    },
-    {
-      label: "Conversations today",
-      value: String(conversationsToday),
-      sub: `of ${limits.conversationsPerDay} per day`,
-      icon: MessagesSquare,
-    },
-    {
-      label: "AI credits / month",
-      value: String(limits.creditsPerMonth),
-      sub: "included with your plan",
-      icon: Zap,
-    },
-    {
-      label: "Plan",
-      value: PLAN_DISPLAY_NAMES[plan],
-      sub: "manage in billing",
-      icon: Sparkles,
-    },
-  ];
+  const range = parseDashboardRange(params.range);
+  const activeWorkspaceId = pickActiveWorkspaceId(
+    workspaces.map((workspace) => workspace.id),
+    readActiveWorkspaceCookie(requestHeaders),
+  );
+
+  const [analytics, conversationsToday, usage] = await Promise.all([
+    analyticsService.getAnalytics(
+      { domainId: selectedDomain.id, range },
+      requestHeaders,
+    ),
+    chatService.countConversationsTodayForDomains([selectedDomain.id]),
+    usageService.getMonthlyUsage(activeWorkspaceId),
+  ]);
 
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Overview</h1>
-        <p className="text-sm text-muted-foreground">
-          Your AI helpdesk at a glance.
-        </p>
-      </div>
-
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        {stats.map((stat) => (
-          <Card key={stat.label}>
-            <CardContent className="flex items-start justify-between gap-3 pt-4">
-              <div className="space-y-1.5">
-                <p className="text-sm text-muted-foreground">{stat.label}</p>
-                <p className="text-3xl font-semibold tracking-tight">
-                  {stat.value}
-                </p>
-                <p className="text-xs text-muted-foreground">{stat.sub}</p>
-              </div>
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary/10">
-                <stat.icon size={18} className="text-primary" />
-              </div>
-            </CardContent>
-          </Card>
-        ))}
-      </div>
-
-      <div className="grid gap-4 lg:grid-cols-3">
-        <Card className="lg:col-span-2">
-          <CardHeader>
-            <CardTitle>Recent domains</CardTitle>
-            <CardDescription>
-              The domains powering your helpdesk.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            {domains.length === 0 ? (
-              <p className="text-sm text-muted-foreground">
-                No domains yet — create your first one above.
-              </p>
-            ) : (
-              <ul className="divide-y">
-                {domains.map((domain) => (
-                  <li key={domain.id}>
-                    <Link
-                      href={APP_ROUTES.DASHBOARD_DOMAINS}
-                      className="group flex items-center justify-between gap-4 rounded-lg px-2 py-3 -mx-2 transition-colors hover:bg-accent/50"
-                    >
-                      <div className="flex min-w-0 items-center gap-3">
-                        <DomainLogo
-                          name={domain.name}
-                          logoUrl={domain.logoUrl}
-                          size="sm"
-                        />
-                        <div className="min-w-0">
-                          <p className="truncate text-sm font-medium">
-                            {domain.name}
-                          </p>
-                          <p className="truncate text-xs text-muted-foreground">
-                            ziyarn.vercel.app/widget/{domain.slug} · created{" "}
-                            {domain.createdAt.toLocaleDateString("en-US", {
-                              month: "short",
-                              day: "numeric",
-                            })}
-                          </p>
-                        </div>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-3">
-                        <Badge
-                          variant="secondary"
-                          className="rounded-full capitalize"
-                        >
-                          {domain.plan}
-                        </Badge>
-                        <ArrowRight
-                          size={16}
-                          className="text-muted-foreground transition-transform group-hover:translate-x-0.5"
-                        />
-                      </div>
-                    </Link>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader>
-            <CardTitle>Quick actions</CardTitle>
-            <CardDescription>Common next steps.</CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-2">
-            <Button
-              variant="outline"
-              className="w-full justify-between"
-              render={<Link href={APP_ROUTES.DASHBOARD_DOMAINS} />}
-            >
-              Create a domain
-              <Globe size={16} />
-            </Button>
-            <Button
-              variant="outline"
-              className="w-full justify-between"
-              render={<Link href={APP_ROUTES.DASHBOARD_AGENTS} />}
-            >
-              Create an agent
-              <Bot size={16} />
-            </Button>
-            <Button
-              variant="outline"
-              className="w-full justify-between"
-              render={<Link href={APP_ROUTES.DASHBOARD_KNOWLEDGE} />}
-            >
-              Add to knowledge base
-              <BookOpen size={16} />
-            </Button>
-          </CardContent>
-        </Card>
-      </div>
-    </div>
+    <OverviewDashboard
+      domains={domains.map((domain) => ({
+        id: domain.id,
+        name: domain.name,
+        slug: domain.slug,
+        logoUrl: domain.logoUrl,
+        businessType: domain.businessType,
+        planLabel: displayPlanName(domain.plan),
+        createdAt: domain.createdAt.toISOString(),
+      }))}
+      selectedDomainId={selectedDomain.id}
+      range={range}
+      analytics={analytics}
+      conversationsToday={conversationsToday}
+      usage={usage}
+      planLabel={displayPlanName(usage.plan)}
+    />
   );
 }

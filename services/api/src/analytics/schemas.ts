@@ -18,6 +18,8 @@ export type DayBucket = {
   payments: number;
   revenueMinor: number;
   currency: string;
+  /** Paid revenue for this day, split by original currency. */
+  revenueByCurrency: RevenueByCurrency[];
 };
 
 export type CountedValue = {

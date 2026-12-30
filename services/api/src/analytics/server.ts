@@ -333,6 +333,7 @@ export function createAnalyticsService(deps: {
           payments: paymentsByDay[date] ?? 0,
           revenueMinor: primary?.minor ?? 0,
           currency: primary?.currency ?? "usd",
+          revenueByCurrency: revenue,
         };
       });
 
